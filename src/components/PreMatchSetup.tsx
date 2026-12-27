@@ -1,9 +1,15 @@
 import { useRef, useState } from 'react';
-import { Check, Copy, Download, Plus, RotateCcw, ShieldCheck, Trash2, Upload } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, Plus, RotateCcw, ShieldCheck, Smartphone, Trash2, Upload } from 'lucide-react';
 import type { MatchState, Team } from '../types/cricket';
 import { TEAM_COLOR_PRESETS } from '../data/defaults';
 import { compressImageToDataUrl } from '../utils/cricketMath';
 import { validateImageFile } from '../utils/security';
+import { isNativeTtsAvailable } from '../utils/commentary';
+
+const DIRECT_APK_URL =
+  'https://github.com/publicsamachar2002-boop/CreaseLive-Studio/releases/download/latest-apk/CreaseLive-Studio.apk';
+const RELEASES_PAGE_URL =
+  'https://github.com/publicsamachar2002-boop/CreaseLive-Studio/releases/latest';
 
 interface PreMatchSetupProps {
   state: MatchState;
@@ -30,14 +36,15 @@ export function PreMatchSetup({
   onLoadDemoMatch,
   onWipeLocalData,
 }: PreMatchSetupProps) {
-  const [copiedKey, setCopiedKey] = useState<'title' | 'desc' | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'title' | 'desc' | 'apk' | null>(null);
   const [confirmWipe, setConfirmWipe] = useState(false);
   const importRef = useRef<HTMLInputElement | null>(null);
+  const isNativeApp = isNativeTtsAvailable();
 
   const ytTitle = `${state.teams.teamA.shortCode} vs ${state.teams.teamB.shortCode} Live Score | ${state.teams.teamA.name} vs ${state.teams.teamB.name} | ${state.seriesName}`;
   const ytDesc = `Watch ${state.teams.teamA.name} vs ${state.teams.teamB.name} live scorecard updates ball-by-ball with live commentary on ${state.channelName} (${state.channelHandle}).\n\nVenue: ${state.venue}\nFormat: ${state.totalOvers} Overs\nToss: ${state.tossText}\n\n#${state.teams.teamA.shortCode}vs${state.teams.teamB.shortCode} #CricketLive #LiveScore #${state.seriesName.replace(/\s+/g, '')}`;
 
-  const copyText = (text: string, key: 'title' | 'desc') => {
+  const copyText = (text: string, key: 'title' | 'desc' | 'apk') => {
     navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1800);
@@ -268,6 +275,53 @@ export function PreMatchSetup({
           </button>
         </div>
       </div>
+
+      {/* Direct 1-Tap Android APK Download (hidden when already inside native APK) */}
+      {!isNativeApp && (
+        <div className="bg-emerald-950/40 border border-emerald-500/40 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-lg bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center shrink-0">
+              <Smartphone className="w-4.5 h-4.5 text-emerald-300" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-white leading-tight">
+                Android APK Download (1-Tap · No ZIP)
+              </h2>
+              <p className="text-xs text-slate-300 mt-0.5">
+                Seedha <span className="font-mono text-emerald-200">CreaseLive-Studio.apk</span> download hogi — bina ZIP extract kiye install karein.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={DIRECT_APK_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Download APK
+            </a>
+            <button
+              type="button"
+              onClick={() => copyText(DIRECT_APK_URL, 'apk')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-100 whitespace-nowrap"
+            >
+              {copiedKey === 'apk' ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedKey === 'apk' ? 'Link Copied' : 'Copy Link'}
+            </button>
+            <a
+              href={RELEASES_PAGE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-300 whitespace-nowrap"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Releases
+            </a>
+          </div>
+        </div>
+      )}
 
       {/* Team Editors */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
