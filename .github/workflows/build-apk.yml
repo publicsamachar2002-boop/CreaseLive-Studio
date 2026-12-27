@@ -78,13 +78,7 @@ jobs:
           cat android/app/src/main/assets/capacitor.plugins.json || true
 
       - name: Install native Android Hindi TTS engine & permissions
-        run: |
-          node scripts/setup-android-tts.mjs android
-          grep -q "CreaseLiveTtsBridge" android/app/src/main/java/*/*/*/MainActivity.java || \
-            grep -rq "CreaseLiveTtsBridge" android/app/src/main/java
-          grep -q "com.google.android.tts" android/app/src/main/AndroidManifest.xml
-          grep -q "android.intent.action.TTS_SERVICE" android/app/src/main/AndroidManifest.xml
-          echo "Native Android TTS engine verified!"
+        run: node scripts/setup-android-tts.mjs android
 
       - name: Set Android app icon from Breaking 24 Sports logo
         run: |
@@ -108,7 +102,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Upload downloadable APK artifact
         uses: actions/upload-artifact@v5

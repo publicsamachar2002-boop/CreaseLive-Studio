@@ -49,11 +49,16 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
-        ttsBridge = new CreaseLiveTtsBridge(this);
         super.onCreate(savedInstanceState);
+        ttsBridge = new CreaseLiveTtsBridge(this);
         attachBridgeIfReady();
         if (getWindow() != null && getWindow().getDecorView() != null) {
-            getWindow().getDecorView().post(this::attachBridgeIfReady);
+            getWindow().getDecorView().post(new Runnable() {
+                @Override
+                public void run() {
+                    attachBridgeIfReady();
+                }
+            });
         }
     }
 
@@ -151,16 +156,19 @@ public class MainActivity extends BridgeActivity {
             }
 
             ready = false;
-            TextToSpeech.OnInitListener listener = status -> {
-                if (status == TextToSpeech.SUCCESS && tts != null) {
-                    configureInitializedTts(preferGoogle ? GOOGLE_TTS_PKG : "default");
-                } else if (preferGoogle && !triedFallbackEngine) {
-                    triedFallbackEngine = true;
-                    initEngine(false);
-                } else {
-                    ready = false;
-                    lastError = "TTS engine failed to initialize (status " + status + ")";
-                    emitEvent("error", "", lastError);
+            TextToSpeech.OnInitListener listener = new TextToSpeech.OnInitListener() {
+                @Override
+                public void onInit(int status) {
+                    if (status == TextToSpeech.SUCCESS && tts != null) {
+                        configureInitializedTts(preferGoogle ? GOOGLE_TTS_PKG : "default");
+                    } else if (preferGoogle && !triedFallbackEngine) {
+                        triedFallbackEngine = true;
+                        initEngine(false);
+                    } else {
+                        ready = false;
+                        lastError = "TTS engine failed to initialize (status " + status + ")";
+                        emitEvent("error", "", lastError);
+                    }
                 }
             };
 
@@ -453,10 +461,13 @@ public class MainActivity extends BridgeActivity {
                 + JSONObject.quote(id != null ? id : "") + ","
                 + JSONObject.quote(info != null ? info : "")
                 + ");}}catch(e){}";
-            wv.post(() -> {
-                try {
-                    wv.evaluateJavascript(js, null);
-                } catch (Exception ignored) {
+            wv.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        wv.evaluateJavascript(js, null);
+                    } catch (Exception ignored) {
+                    }
                 }
             });
         }
@@ -573,17 +584,20 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void openTtsSettings() {
-            activity.runOnUiThread(() -> {
-                try {
-                    Intent intent = new Intent("com.android.settings.TTS_SETTINGS");
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    activity.startActivity(intent);
-                } catch (Exception e) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
                     try {
-                        Intent fallback = new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS);
-                        fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        activity.startActivity(fallback);
-                    } catch (Exception ignored) {
+                        Intent intent = new Intent("com.android.settings.TTS_SETTINGS");
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        activity.startActivity(intent);
+                    } catch (Exception e) {
+                        try {
+                            Intent fallback = new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                            fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            activity.startActivity(fallback);
+                        } catch (Exception ignored) {
+                        }
                     }
                 }
             });
@@ -591,13 +605,16 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void installTtsData() {
-            activity.runOnUiThread(() -> {
-                try {
-                    Intent intent = new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA);
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    activity.startActivity(intent);
-                } catch (Exception e) {
-                    openTtsSettings();
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Intent intent = new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA);
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        activity.startActivity(intent);
+                    } catch (Exception e) {
+                        openTtsSettings();
+                    }
                 }
             });
         }
