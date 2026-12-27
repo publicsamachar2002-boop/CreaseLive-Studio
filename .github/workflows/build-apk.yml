@@ -102,7 +102,16 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          set -o pipefail
+          if ! ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee ../gradle-build.log; then
+            {
+              echo "### APK Build Failed — Error Log"
+              echo '```text'
+              grep -nE "error:|FAILED|FAILURE:|Exception|What went wrong" -A 3 ../gradle-build.log | tail -n 50 || tail -n 50 ../gradle-build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
 
       - name: Upload downloadable APK artifact
         uses: actions/upload-artifact@v5

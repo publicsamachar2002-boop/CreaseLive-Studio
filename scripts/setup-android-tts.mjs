@@ -20,26 +20,18 @@ function buildMainActivitySource(pkg) {
 
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
-import android.speech.tts.Voice;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -91,57 +83,43 @@ public class MainActivity extends BridgeActivity {
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
-            settings.setMediaPlaybackRequiresUserGesture(false);
-        }
+        settings.setMediaPlaybackRequiresUserGesture(false);
         webView.addJavascriptInterface(ttsBridge, "AndroidTTS");
         ttsBridge.setWebView(webView);
         bridgeAttached = true;
     }
 
     public static class CreaseLiveTtsBridge {
-        private static final String GOOGLE_TTS_PKG = "com.google.android.tts";
+        private static final String GOOGLE_TTS = "com.google.android.tts";
         private final MainActivity activity;
         private final AudioManager audioManager;
         private WebView webView;
         private TextToSpeech tts;
         private boolean ready = false;
-        private boolean triedFallbackEngine = false;
+        private boolean triedDefault = false;
         private boolean hasHindi = false;
         private String activeEngine = "";
         private String activeVoice = "";
         private String lastError = "";
-        private AudioFocusRequest focusRequest;
 
         private String pendingText;
         private String pendingLang;
         private float pendingRate = 1.0f;
         private float pendingPitch = 1.0f;
         private float pendingVolume = 1.0f;
-        private String pendingVoiceName = "";
-        private String pendingUtteranceId;
+        private String pendingVoice = "";
+        private String pendingId;
 
         CreaseLiveTtsBridge(MainActivity activity) {
             this.activity = activity;
             this.audioManager = (AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
-            initEngine(hasPackage(GOOGLE_TTS_PKG));
+            initEngine(true);
         }
 
         void setWebView(WebView webView) {
             this.webView = webView;
             if (ready) {
-                emitEvent("ready", "", getStatusJson());
-            }
-        }
-
-        private boolean hasPackage(String packageName) {
-            try {
-                activity.getPackageManager().getPackageInfo(packageName, 0);
-                return true;
-            } catch (PackageManager.NameNotFoundException e) {
-                return false;
-            } catch (Exception e) {
-                return false;
+                emit("ready", "", getStatusJson());
             }
         }
 
@@ -154,149 +132,121 @@ public class MainActivity extends BridgeActivity {
                 }
             } catch (Exception ignored) {
             }
-
             ready = false;
+
             TextToSpeech.OnInitListener listener = new TextToSpeech.OnInitListener() {
                 @Override
                 public void onInit(int status) {
                     if (status == TextToSpeech.SUCCESS && tts != null) {
-                        configureInitializedTts(preferGoogle ? GOOGLE_TTS_PKG : "default");
-                    } else if (preferGoogle && !triedFallbackEngine) {
-                        triedFallbackEngine = true;
+                        onTtsReady(preferGoogle ? GOOGLE_TTS : "default");
+                    } else if (preferGoogle && !triedDefault) {
+                        triedDefault = true;
                         initEngine(false);
                     } else {
                         ready = false;
-                        lastError = "TTS engine failed to initialize (status " + status + ")";
-                        emitEvent("error", "", lastError);
+                        lastError = "init_status_" + status;
+                        emit("error", "", lastError);
                     }
                 }
             };
 
             try {
                 if (preferGoogle) {
-                    activeEngine = GOOGLE_TTS_PKG;
-                    tts = new TextToSpeech(activity.getApplicationContext(), listener, GOOGLE_TTS_PKG);
+                    activeEngine = GOOGLE_TTS;
+                    tts = new TextToSpeech(activity.getApplicationContext(), listener, GOOGLE_TTS);
                 } else {
                     activeEngine = "default";
                     tts = new TextToSpeech(activity.getApplicationContext(), listener);
                 }
             } catch (Exception e) {
-                if (preferGoogle && !triedFallbackEngine) {
-                    triedFallbackEngine = true;
+                if (preferGoogle && !triedDefault) {
+                    triedDefault = true;
                     initEngine(false);
                 } else {
-                    lastError = e.getMessage() != null ? e.getMessage() : "TTS init exception";
-                    emitEvent("error", "", lastError);
+                    lastError = e.getMessage() != null ? e.getMessage() : "init_error";
+                    emit("error", "", lastError);
                 }
             }
         }
 
-        private void configureInitializedTts(String engineLabel) {
+        private void onTtsReady(String label) {
             try {
-                String resolved = tts.getDefaultEngine();
-                activeEngine = (resolved != null && !resolved.isEmpty() && "default".equals(engineLabel))
-                    ? resolved
-                    : engineLabel;
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                activeEngine = label;
+                if (Build.VERSION.SDK_INT >= 21) {
                     AudioAttributes attrs = new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build();
                     tts.setAudioAttributes(attrs);
                 }
-
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     @Override
-                    public void onStart(String utteranceId) {
-                        emitEvent("start", utteranceId != null ? utteranceId : "", activeVoice);
+                    public void onStart(String id) {
+                        emit("start", id != null ? id : "", activeVoice);
                     }
 
                     @Override
-                    public void onDone(String utteranceId) {
+                    public void onDone(String id) {
                         abandonFocus();
-                        emitEvent("done", utteranceId != null ? utteranceId : "", "");
+                        emit("done", id != null ? id : "", "");
                     }
 
                     @Override
-                    public void onError(String utteranceId) {
+                    public void onError(String id) {
                         abandonFocus();
-                        emitEvent("error", utteranceId != null ? utteranceId : "", "tts_error");
-                    }
-
-                    @Override
-                    public void onError(String utteranceId, int errorCode) {
-                        abandonFocus();
-                        emitEvent("error", utteranceId != null ? utteranceId : "", "tts_error_" + errorCode);
+                        emit("error", id != null ? id : "", "tts_error");
                     }
                 });
 
-                hasHindi = detectHindiSupport();
+                int hi = tts.isLanguageAvailable(new Locale("hi", "IN"));
+                int hi2 = tts.isLanguageAvailable(new Locale("hi"));
+                hasHindi = (hi >= TextToSpeech.LANG_AVAILABLE) || (hi2 >= TextToSpeech.LANG_AVAILABLE);
                 ready = true;
                 lastError = "";
-                emitEvent("ready", "", getStatusJson());
+                emit("ready", "", getStatusJson());
 
-                if (pendingText != null && !pendingText.isEmpty()) {
-                    String txt = pendingText;
-                    String lng = pendingLang;
-                    float rt = pendingRate;
-                    float pt = pendingPitch;
-                    float vl = pendingVolume;
-                    String vn = pendingVoiceName;
-                    String uid = pendingUtteranceId;
+                if (pendingText != null && pendingText.length() > 0) {
+                    String t = pendingText;
+                    String l = pendingLang;
+                    float r = pendingRate;
+                    float p = pendingPitch;
+                    float v = pendingVolume;
+                    String vn = pendingVoice;
+                    String id = pendingId;
                     pendingText = null;
-                    pendingUtteranceId = null;
-                    performSpeak(txt, lng, rt, pt, vl, vn, uid);
+                    pendingId = null;
+                    doSpeak(t, l, r, p, v, vn, id);
                 }
             } catch (Exception e) {
-                lastError = e.getMessage() != null ? e.getMessage() : "TTS config failed";
                 ready = false;
-                emitEvent("error", "", lastError);
+                lastError = e.getMessage() != null ? e.getMessage() : "ready_error";
+                emit("error", "", lastError);
             }
         }
 
-        private boolean detectHindiSupport() {
-            if (tts == null) return false;
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    Set<Voice> voices = tts.getVoices();
-                    if (voices != null) {
-                        for (Voice v : voices) {
-                            Locale loc = v.getLocale();
-                            if (loc != null && "hi".equalsIgnoreCase(loc.getLanguage())) {
-                                return true;
-                            }
-                        }
+        private void applyLocale(String langTag, String voiceHint) {
+            String src = (voiceHint != null && voiceHint.length() > 0) ? voiceHint : langTag;
+            boolean wantHindi = src != null && src.toLowerCase(Locale.US).startsWith("hi");
+            Locale[] order = wantHindi
+                ? new Locale[] { new Locale("hi", "IN"), new Locale("hi"), new Locale("en", "IN"), Locale.US, Locale.getDefault() }
+                : new Locale[] { new Locale("en", "IN"), Locale.UK, Locale.US, Locale.getDefault() };
+
+            for (Locale loc : order) {
+                try {
+                    if (tts.setLanguage(loc) >= TextToSpeech.LANG_AVAILABLE) {
+                        activeVoice = loc.toString();
+                        return;
                     }
+                } catch (Exception ignored) {
                 }
-                int res = tts.isLanguageAvailable(new Locale("hi", "IN"));
-                if (res >= TextToSpeech.LANG_AVAILABLE) return true;
-                int resShort = tts.isLanguageAvailable(new Locale("hi"));
-                return resShort >= TextToSpeech.LANG_AVAILABLE;
-            } catch (Exception e) {
-                return false;
             }
+            activeVoice = Locale.getDefault().toString();
         }
 
         private void requestFocus() {
             if (audioManager == null) return;
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    AudioAttributes attrs = new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build();
-                    focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                        .setAudioAttributes(attrs)
-                        .build();
-                    audioManager.requestAudioFocus(focusRequest);
-                } else {
-                    audioManager.requestAudioFocus(
-                        null,
-                        AudioManager.STREAM_MUSIC,
-                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-                    );
-                }
+                audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
             } catch (Exception ignored) {
             }
         }
@@ -304,160 +254,54 @@ public class MainActivity extends BridgeActivity {
         private void abandonFocus() {
             if (audioManager == null) return;
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
-                    audioManager.abandonAudioFocusRequest(focusRequest);
-                    focusRequest = null;
-                } else {
-                    audioManager.abandonAudioFocus(null);
-                }
+                audioManager.abandonAudioFocus(null);
             } catch (Exception ignored) {
             }
         }
 
-        private boolean applyBestVoice(String requestedLang, String requestedVoiceName) {
-            if (tts == null) return false;
-            String want = requestedLang != null ? requestedLang.toLowerCase(Locale.US) : "hi-in";
-            boolean wantsHindi = want.startsWith("hi");
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                try {
-                    Set<Voice> voices = tts.getVoices();
-                    if (voices != null && !voices.isEmpty()) {
-                        if (requestedVoiceName != null && !requestedVoiceName.isEmpty()) {
-                            for (Voice v : voices) {
-                                if (requestedVoiceName.equals(v.getName())) {
-                                    tts.setVoice(v);
-                                    activeVoice = v.getName();
-                                    return true;
-                                }
-                            }
-                        }
-
-                        Voice chosen = null;
-                        if (wantsHindi) {
-                            chosen = findVoice(voices, "hi", "IN", true);
-                            if (chosen == null) chosen = findVoice(voices, "hi", "IN", false);
-                            if (chosen == null) chosen = findVoice(voices, "hi", null, false);
-                        } else {
-                            chosen = findVoice(voices, "en", "IN", true);
-                            if (chosen == null) chosen = findVoice(voices, "en", "IN", false);
-                            if (chosen == null) chosen = findVoice(voices, "en", "GB", false);
-                            if (chosen == null) chosen = findVoice(voices, "en", "US", false);
-                            if (chosen == null) chosen = findVoice(voices, "en", null, false);
-                        }
-
-                        if (chosen != null) {
-                            tts.setVoice(chosen);
-                            activeVoice = chosen.getName();
-                            return true;
-                        }
-                    }
-                } catch (Exception ignored) {
-                }
-            }
-
-            Locale[] candidates = wantsHindi
-                ? new Locale[] {
-                    new Locale("hi", "IN"),
-                    new Locale("hi"),
-                    new Locale("en", "IN"),
-                    Locale.US,
-                    Locale.getDefault()
-                }
-                : new Locale[] {
-                    new Locale("en", "IN"),
-                    Locale.UK,
-                    Locale.US,
-                    Locale.getDefault()
-                };
-
-            for (Locale loc : candidates) {
-                try {
-                    int r = tts.setLanguage(loc);
-                    if (r >= TextToSpeech.LANG_AVAILABLE) {
-                        activeVoice = loc.toLanguageTag();
-                        return true;
-                    }
-                } catch (Exception ignored) {
-                }
-            }
-            return false;
-        }
-
-        private Voice findVoice(Set<Voice> voices, String lang, String country, boolean offlineOnly) {
-            Voice fallback = null;
-            for (Voice v : voices) {
-                Locale loc = v.getLocale();
-                if (loc == null) continue;
-                if (!lang.equalsIgnoreCase(loc.getLanguage())) continue;
-                if (country != null && !country.equalsIgnoreCase(loc.getCountry())) continue;
-                if (offlineOnly && v.isNetworkConnectionRequired()) continue;
-                if (v.getQuality() >= Voice.QUALITY_HIGH) {
-                    return v;
-                }
-                if (fallback == null) fallback = v;
-            }
-            return fallback;
-        }
-
-        private boolean performSpeak(
-            String text,
-            String lang,
-            float rate,
-            float pitch,
-            float volume,
-            String voiceName,
-            String utteranceId
-        ) {
+        private boolean doSpeak(String text, String lang, float rate, float pitch, float volume, String voiceHint, String uttId) {
             if (tts == null || !ready) return false;
             try {
-                float safeRate = Math.max(0.6f, Math.min(1.65f, rate));
-                float safePitch = Math.max(0.6f, Math.min(1.5f, pitch));
-                float safeVol = Math.max(0.0f, Math.min(1.0f, volume));
-
-                applyBestVoice(lang, voiceName);
-                tts.setSpeechRate(safeRate);
-                tts.setPitch(safePitch);
+                applyLocale(lang, voiceHint);
+                tts.setSpeechRate(Math.max(0.6f, Math.min(1.65f, rate)));
+                tts.setPitch(Math.max(0.6f, Math.min(1.5f, pitch)));
                 requestFocus();
 
-                String uid = (utteranceId != null && !utteranceId.isEmpty())
-                    ? utteranceId
-                    : "cl_" + System.currentTimeMillis();
-
-                int result;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                String uid = (uttId != null && uttId.length() > 0) ? uttId : "cl_" + System.currentTimeMillis();
+                float safeVol = Math.max(0.0f, Math.min(1.0f, volume));
+                int res;
+                if (Build.VERSION.SDK_INT >= 21) {
                     Bundle params = new Bundle();
                     params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, safeVol);
                     params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
-                    result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, uid);
+                    res = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, uid);
                 } else {
                     HashMap<String, String> params = new HashMap<>();
                     params.put(TextToSpeech.Engine.KEY_PARAM_VOLUME, String.valueOf(safeVol));
                     params.put(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, uid);
                     params.put(TextToSpeech.Engine.KEY_PARAM_STREAM, String.valueOf(AudioManager.STREAM_MUSIC));
-                    result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params);
+                    res = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params);
                 }
-
-                if (result != TextToSpeech.SUCCESS) {
-                    lastError = "speak() returned " + result;
+                if (res != TextToSpeech.SUCCESS) {
+                    lastError = "speak_ret_" + res;
                     abandonFocus();
-                    emitEvent("error", uid, lastError);
+                    emit("error", uid, lastError);
                     return false;
                 }
                 return true;
             } catch (Exception e) {
-                lastError = e.getMessage() != null ? e.getMessage() : "speak exception";
+                lastError = e.getMessage() != null ? e.getMessage() : "speak_error";
                 abandonFocus();
-                emitEvent("error", utteranceId != null ? utteranceId : "", lastError);
+                emit("error", uttId != null ? uttId : "", lastError);
                 return false;
             }
         }
 
-        private void emitEvent(final String type, final String id, final String info) {
+        private void emit(final String type, final String id, final String info) {
             final WebView wv = this.webView;
             if (wv == null) return;
             final String js = "try{if(window.__creaseLiveTtsEvent){window.__creaseLiveTtsEvent("
-                + JSONObject.quote(type) + ","
+                + JSONObject.quote(type != null ? type : "") + ","
                 + JSONObject.quote(id != null ? id : "") + ","
                 + JSONObject.quote(info != null ? info : "")
                 + ");}}catch(e){}";
@@ -478,33 +322,25 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
-        public boolean speak(
-            String text,
-            String lang,
-            float rate,
-            float pitch,
-            float volume,
-            String voiceName,
-            String utteranceId
-        ) {
-            if (text == null || text.trim().isEmpty()) return false;
+        public boolean speak(String text, String lang, float rate, float pitch, float volume, String voiceName, String utteranceId) {
+            if (text == null || text.trim().length() == 0) return false;
             if (!ready) {
                 pendingText = text;
                 pendingLang = lang;
                 pendingRate = rate;
                 pendingPitch = pitch;
                 pendingVolume = volume;
-                pendingVoiceName = voiceName;
-                pendingUtteranceId = utteranceId;
+                pendingVoice = voiceName;
+                pendingId = utteranceId;
                 return true;
             }
-            return performSpeak(text, lang, rate, pitch, volume, voiceName, utteranceId);
+            return doSpeak(text, lang, rate, pitch, volume, voiceName, utteranceId);
         }
 
         @JavascriptInterface
         public void stop() {
             pendingText = null;
-            pendingUtteranceId = null;
+            pendingId = null;
             try {
                 if (tts != null) tts.stop();
             } catch (Exception ignored) {
@@ -515,45 +351,23 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public String getVoicesJson() {
             JSONArray arr = new JSONArray();
-            if (tts == null || !ready || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
-                return arr.toString();
-            }
+            if (tts == null || !ready) return arr.toString();
             try {
-                Set<Voice> voices = tts.getVoices();
-                if (voices == null) return arr.toString();
-                List<Voice> filtered = new ArrayList<>();
-                for (Voice v : voices) {
-                    Locale loc = v.getLocale();
-                    if (loc == null) continue;
-                    String l = loc.getLanguage().toLowerCase(Locale.US);
-                    if ("hi".equals(l) || "en".equals(l) || "ur".equals(l) || "bn".equals(l) || "mr".equals(l)) {
-                        filtered.add(v);
+                Locale[] list = new Locale[] {
+                    new Locale("hi", "IN"),
+                    new Locale("en", "IN"),
+                    Locale.UK,
+                    Locale.US
+                };
+                for (Locale loc : list) {
+                    if (tts.isLanguageAvailable(loc) >= TextToSpeech.LANG_AVAILABLE) {
+                        JSONObject o = new JSONObject();
+                        String tag = loc.getLanguage() + "-" + loc.getCountry();
+                        o.put("name", tag);
+                        o.put("lang", tag);
+                        o.put("localService", true);
+                        arr.put(o);
                     }
-                }
-                Collections.sort(filtered, new Comparator<Voice>() {
-                    private String sortKey(Voice v) {
-                        Locale loc = v.getLocale();
-                        String l = loc != null ? loc.getLanguage() : "zz";
-                        String c = loc != null ? loc.getCountry() : "ZZ";
-                        int rank = "hi".equalsIgnoreCase(l) ? 0 : ("IN".equalsIgnoreCase(c) ? 1 : 2);
-                        return rank + "_" + (v.isNetworkConnectionRequired() ? "1" : "0") + "_" + v.getName();
-                    }
-
-                    @Override
-                    public int compare(Voice a, Voice b) {
-                        return sortKey(a).compareTo(sortKey(b));
-                    }
-                });
-
-                int limit = Math.min(filtered.size(), 40);
-                for (int i = 0; i < limit; i++) {
-                    Voice v = filtered.get(i);
-                    Locale loc = v.getLocale();
-                    JSONObject obj = new JSONObject();
-                    obj.put("name", v.getName());
-                    obj.put("lang", loc != null ? loc.toLanguageTag() : "");
-                    obj.put("localService", !v.isNetworkConnectionRequired());
-                    arr.put(obj);
                 }
             } catch (Exception ignored) {
             }
@@ -591,13 +405,7 @@ public class MainActivity extends BridgeActivity {
                         Intent intent = new Intent("com.android.settings.TTS_SETTINGS");
                         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                         activity.startActivity(intent);
-                    } catch (Exception e) {
-                        try {
-                            Intent fallback = new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS);
-                            fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                            activity.startActivity(fallback);
-                        } catch (Exception ignored) {
-                        }
+                    } catch (Exception ignored) {
                     }
                 }
             });
@@ -644,7 +452,6 @@ function patchAndroidManifest(manifestPath) {
     'android.permission.CAMERA',
     'android.permission.RECORD_AUDIO',
     'android.permission.MODIFY_AUDIO_SETTINGS',
-    'android.permission.WAKE_LOCK',
   ];
 
   let inject = '';
@@ -654,10 +461,7 @@ function patchAndroidManifest(manifestPath) {
     }
   }
 
-  const hasTtsQuery = xml.includes('android.intent.action.TTS_SERVICE');
-  const hasGoogleTtsPkg = xml.includes('com.google.android.tts');
-
-  if (!hasTtsQuery) {
+  if (!xml.includes('android.intent.action.TTS_SERVICE')) {
     inject +=
       '    <queries>\n' +
       '        <intent>\n' +
@@ -665,7 +469,7 @@ function patchAndroidManifest(manifestPath) {
       '        </intent>\n' +
       '        <package android:name="com.google.android.tts" />\n' +
       '    </queries>\n';
-  } else if (!hasGoogleTtsPkg) {
+  } else if (!xml.includes('com.google.android.tts')) {
     xml = xml.replace(
       '</queries>',
       '        <package android:name="com.google.android.tts" />\n    </queries>'
@@ -680,7 +484,7 @@ function patchAndroidManifest(manifestPath) {
   }
 
   fs.writeFileSync(manifestPath, xml, 'utf8');
-  console.log('Patched AndroidManifest.xml with TTS permissions & Google TTS queries.');
+  console.log('Patched AndroidManifest.xml cleanly.');
 }
 
 function main() {
@@ -701,7 +505,7 @@ function main() {
 
   const pkg = pkgMatch[1];
   fs.writeFileSync(mainActivityPath, buildMainActivitySource(pkg), 'utf8');
-  console.log(`Wrote native CreaseLiveTtsBridge into ${mainActivityPath} (package ${pkg})`);
+  console.log(`Wrote clean CreaseLiveTtsBridge into ${mainActivityPath} (package ${pkg})`);
 
   if (!fs.existsSync(manifestPath)) {
     throw new Error(`AndroidManifest.xml not found at ${manifestPath}`);
