@@ -1,0 +1,6 @@
+{
+  "name": "CreaseLive Studio",
+  "description": "YouTube Live 16:9 cricket scorecard broadcast overlay studio with player photos, camera PiP, live ball-by-ball scoring, and pre-match setup.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": []
+}
