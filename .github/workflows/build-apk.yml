@@ -144,21 +144,37 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk CreaseLive-Studio.apk
           TAG="latest-apk"
           DIRECT_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/CreaseLive-Studio.apk"
+          RELEASE_OK=0
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" CreaseLive-Studio.apk --clobber
-            gh release edit "$TAG" --latest || true
+            if gh release upload "$TAG" CreaseLive-Studio.apk --clobber; then
+              gh release edit "$TAG" --latest || true
+              RELEASE_OK=1
+            fi
           else
-            gh release create "$TAG" CreaseLive-Studio.apk \
+            if gh release create "$TAG" CreaseLive-Studio.apk \
               --target "${{ github.sha }}" \
               --title "CreaseLive Studio Latest APK" \
               --notes "Direct 1-tap Android APK download (with native Hindi/Hinglish voice commentary)." \
-              --latest
+              --latest; then
+              RELEASE_OK=1
+            fi
           fi
-          {
-            echo "## 📲 Direct 1-Tap APK Download (No ZIP)"
-            echo ""
-            echo "### [⬇️ Download CreaseLive-Studio.apk](${DIRECT_URL})"
-            echo ""
-            echo "- Phone mein seedha \`.apk\` file download hogi (ZIP extract karne ki zarurat nahi)."
-            echo "- [Releases Page](https://github.com/${{ github.repository }}/releases/latest)"
-          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RELEASE_OK" -eq 1 ]; then
+            {
+              echo "## 📲 Direct 1-Tap APK Download (No ZIP)"
+              echo ""
+              echo "### [⬇️ Download CreaseLive-Studio.apk](${DIRECT_URL})"
+              echo ""
+              echo "- Phone mein seedha \`.apk\` file download hogi (ZIP extract karne ki zarurat nahi)."
+              echo "- [Releases Page](https://github.com/${{ github.repository }}/releases/latest)"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "## ⚠️ Direct Release Publish Skipped (Permissions)"
+              echo ""
+              echo "GitHub Repo → **Settings → Actions → General → Workflow permissions** mein **Read and write permissions** ON karein."
+              echo ""
+              echo "Abhi ke liye neeche **Artifacts** section se **\`CreaseLive-Studio-APK\`** download kar sakte hain."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi

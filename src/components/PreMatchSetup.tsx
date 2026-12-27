@@ -10,6 +10,8 @@ const DIRECT_APK_URL =
   'https://github.com/publicsamachar2002-boop/CreaseLive-Studio/releases/download/latest-apk/CreaseLive-Studio.apk';
 const RELEASES_PAGE_URL =
   'https://github.com/publicsamachar2002-boop/CreaseLive-Studio/releases/latest';
+const ACTIONS_PAGE_URL =
+  'https://github.com/publicsamachar2002-boop/CreaseLive-Studio/actions';
 
 interface PreMatchSetupProps {
   state: MatchState;
@@ -288,7 +290,7 @@ export function PreMatchSetup({
                 Android APK Download (1-Tap · No ZIP)
               </h2>
               <p className="text-xs text-slate-300 mt-0.5">
-                Seedha <span className="font-mono text-emerald-200">CreaseLive-Studio.apk</span> download hogi — bina ZIP extract kiye install karein.
+                Pehle GitHub Actions build green (✅) hone dein, phir seedha <span className="font-mono text-emerald-200">CreaseLive-Studio.apk</span> download karein (bina ZIP extract kiye).
               </p>
             </div>
           </div>
@@ -310,6 +312,15 @@ export function PreMatchSetup({
               {copiedKey === 'apk' ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
               {copiedKey === 'apk' ? 'Link Copied' : 'Copy Link'}
             </button>
+            <a
+              href={ACTIONS_PAGE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-300 whitespace-nowrap"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Build Status
+            </a>
             <a
               href={RELEASES_PAGE_URL}
               target="_blank"
