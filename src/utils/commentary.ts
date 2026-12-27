@@ -78,6 +78,40 @@ function clearAllTimers() {
   }
 }
 
+export interface AndroidTtsStatus {
+  ready: boolean;
+  engine: string;
+  hasHindi: boolean;
+  voice: string;
+  volume: number;
+  maxVolume: number;
+  error: string;
+}
+
+export interface NativeVoiceItem {
+  name: string;
+  lang: string;
+  localService: boolean;
+}
+
+interface AndroidTtsBridge {
+  isAvailable(): boolean;
+  speak(
+    text: string,
+    lang: string,
+    rate: number,
+    pitch: number,
+    volume: number,
+    voiceName: string,
+    utteranceId: string
+  ): boolean;
+  stop(): void;
+  getVoicesJson(): string;
+  getStatusJson(): string;
+  openTtsSettings(): void;
+  installTtsData(): void;
+}
+
 interface NativeTtsPlugin {
   speak(options: {
     text: string;
@@ -85,10 +119,130 @@ interface NativeTtsPlugin {
     rate?: number;
     pitch?: number;
     volume?: number;
-    category?: string;
     queueStrategy?: number;
   }): Promise<void>;
   stop(): Promise<void>;
+}
+
+type AndroidUtteranceHandler = (type: string, id: string, info: string) => void;
+let activeAndroidHandler: AndroidUtteranceHandler | null = null;
+let androidReadyListeners = new Set<(status: AndroidTtsStatus) => void>();
+let androidFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearAndroidFallbackTimer() {
+  if (androidFallbackTimer) {
+    clearTimeout(androidFallbackTimer);
+    androidFallbackTimer = null;
+  }
+}
+
+function getAndroidTts(): AndroidTtsBridge | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as { AndroidTTS?: AndroidTtsBridge };
+  const bridge = w.AndroidTTS;
+  if (bridge && typeof bridge.speak === 'function') {
+    return bridge;
+  }
+  return null;
+}
+
+function ensureAndroidEventHook() {
+  if (typeof window === 'undefined') return;
+  const w = window as unknown as {
+    __creaseLiveTtsEvent?: (type: string, id: string, info: string) => void;
+  };
+  if (typeof w.__creaseLiveTtsEvent === 'function') return;
+  w.__creaseLiveTtsEvent = (type: string, id: string, info: string) => {
+    if (type === 'ready') {
+      const status = getAndroidTtsStatus();
+      if (status) {
+        androidReadyListeners.forEach((cb) => {
+          try {
+            cb(status);
+          } catch {
+            // ignore listener errors
+          }
+        });
+      }
+      return;
+    }
+    if (activeAndroidHandler) {
+      activeAndroidHandler(type, id, info);
+    }
+  };
+}
+
+export function isAndroidNativeTtsAvailable(): boolean {
+  return getAndroidTts() !== null;
+}
+
+export function getAndroidTtsStatus(): AndroidTtsStatus | null {
+  const bridge = getAndroidTts();
+  if (!bridge || typeof bridge.getStatusJson !== 'function') return null;
+  try {
+    const raw = bridge.getStatusJson();
+    const parsed = JSON.parse(raw || '{}');
+    return {
+      ready: Boolean(parsed.ready),
+      engine: String(parsed.engine || ''),
+      hasHindi: Boolean(parsed.hasHindi),
+      voice: String(parsed.voice || ''),
+      volume: Number.isFinite(Number(parsed.volume)) ? Number(parsed.volume) : -1,
+      maxVolume: Number.isFinite(Number(parsed.maxVolume)) ? Number(parsed.maxVolume) : 15,
+      error: String(parsed.error || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function listAndroidNativeVoices(): NativeVoiceItem[] {
+  const bridge = getAndroidTts();
+  if (!bridge || typeof bridge.getVoicesJson !== 'function') return [];
+  try {
+    const raw = bridge.getVoicesJson();
+    const parsed = JSON.parse(raw || '[]');
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item) => ({
+        name: String(item?.name || ''),
+        lang: String(item?.lang || ''),
+        localService: Boolean(item?.localService),
+      }))
+      .filter((v) => v.name.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+export function openAndroidTtsSettings(): void {
+  const bridge = getAndroidTts();
+  try {
+    bridge?.openTtsSettings?.();
+  } catch {
+    // ignore
+  }
+}
+
+export function installAndroidHindiVoiceData(): void {
+  const bridge = getAndroidTts();
+  try {
+    if (bridge?.installTtsData) {
+      bridge.installTtsData();
+    } else {
+      bridge?.openTtsSettings?.();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function subscribeAndroidTtsReady(cb: (status: AndroidTtsStatus) => void): () => void {
+  ensureAndroidEventHook();
+  androidReadyListeners.add(cb);
+  return () => {
+    androidReadyListeners.delete(cb);
+  };
 }
 
 function getNativeTts(): NativeTtsPlugin | null {
@@ -108,7 +262,7 @@ function getNativeTts(): NativeTtsPlugin | null {
 }
 
 export function isNativeTtsAvailable(): boolean {
-  return getNativeTts() !== null;
+  return isAndroidNativeTtsAvailable() || getNativeTts() !== null;
 }
 
 export function isBrowserSpeechSupported(): boolean {
@@ -143,7 +297,17 @@ export function listSpeechVoices(): SpeechSynthesisVoice[] {
 
 export function stopCommentarySpeech() {
   activeSessionId += 1;
+  activeAndroidHandler = null;
   clearAllTimers();
+  clearAndroidFallbackTimer();
+  const androidBridge = getAndroidTts();
+  if (androidBridge) {
+    try {
+      androidBridge.stop();
+    } catch {
+      // ignore
+    }
+  }
   const nativeTts = getNativeTts();
   if (nativeTts) {
     nativeTts.stop().catch(() => {});
@@ -208,10 +372,13 @@ export interface SpeakOptions {
   rate?: number;
   pitch?: number;
   voiceURI?: string;
+  // Romanized Hinglish fallback when a phone lacks Hindi (hi-IN) TTS voice pack
+  fallbackText?: string;
   // When provided, keeps speaking follow-up lines continuously until stopCommentarySpeech()
   // or a new speakCommentary() call interrupts this session.
   continuous?: boolean;
   getNextLine?: () => string;
+  getNextLineWithFallback?: () => { text: string; fallbackText?: string } | null;
   getVoiceConfig?: () => {
     lang: CommentaryLang;
     rate?: number;
@@ -222,6 +389,10 @@ export interface SpeakOptions {
   onStatus?: (status: SpeechStatus, message?: string) => void;
 }
 
+function hasDevanagari(text: string): boolean {
+  return /[\u0900-\u097F]/.test(text);
+}
+
 export function speakCommentary(text: string, options: SpeakOptions) {
   const initialLine = text.trim();
   if (!initialLine) return;
@@ -229,17 +400,32 @@ export function speakCommentary(text: string, options: SpeakOptions) {
   // Start a new session — cancels any previous continuous loop cleanly
   activeSessionId += 1;
   const sessionId = activeSessionId;
+  activeAndroidHandler = null;
   clearAllTimers();
+  clearAndroidFallbackTimer();
 
-  const isContinuous = Boolean(options.continuous && options.getNextLine);
-  const nativeTts = getNativeTts();
+  const isContinuous = Boolean(
+    options.continuous && (options.getNextLineWithFallback || options.getNextLine)
+  );
 
-  // === NATIVE ANDROID / CAPACITOR APK TTS ENGINE ===
-  if (nativeTts) {
-    let consecutiveNativeErrors = 0;
+  const getNextPayload = (): { text: string; fallbackText?: string } | null => {
+    if (options.getNextLineWithFallback) {
+      const p = options.getNextLineWithFallback();
+      if (p && p.text.trim()) return { text: p.text.trim(), fallbackText: p.fallbackText?.trim() };
+      return null;
+    }
+    const line = (options.getNextLine?.() || '').trim();
+    return line ? { text: line } : null;
+  };
 
-    const scheduleNativeNext = (delayMs: number) => {
-      if (sessionId !== activeSessionId || !isContinuous || !options.getNextLine) return;
+  // === PRIORITY 1: DIRECT NATIVE ANDROID JAVA TTS BRIDGE (window.AndroidTTS) ===
+  const androidBridge = getAndroidTts();
+  if (androidBridge) {
+    ensureAndroidEventHook();
+    let consecutiveAndroidErrors = 0;
+
+    const scheduleAndroidNext = (delayMs: number) => {
+      if (sessionId !== activeSessionId || !isContinuous) return;
       if (nextLineTimer) {
         clearTimeout(nextLineTimer);
         nextLineTimer = null;
@@ -247,26 +433,210 @@ export function speakCommentary(text: string, options: SpeakOptions) {
       nextLineTimer = setTimeout(() => {
         nextLineTimer = null;
         if (sessionId !== activeSessionId) return;
-        const nextText = (options.getNextLine?.() || '').trim();
-        if (!nextText) {
-          scheduleNativeNext(600);
+        const payload = getNextPayload();
+        if (!payload) {
+          scheduleAndroidNext(600);
           return;
         }
-        void speakNativeLine(nextText, true);
+        speakAndroidLine(payload.text, payload.fallbackText);
       }, delayMs);
     };
 
-    const speakNativeLine = async (lineText: string, preferHindi: boolean) => {
+    const speakAndroidLine = (lineText: string, fallbackText?: string, forceEnglish = false) => {
+      if (sessionId !== activeSessionId) return;
+      const cfg = options.getVoiceConfig?.() || options;
+      const status = getAndroidTtsStatus();
+
+      if (status && status.volume === 0) {
+        options.onLineStart?.(lineText);
+        options.onStatus?.(
+          'error',
+          'Phone ka Media Volume 0 hai — Volume UP button dabayein!'
+        );
+        // Still call native speak so audio focus/state stays ready if user raises volume
+      }
+
+      // CRITICAL: Never send Devanagari Hindi script to an English-only TTS engine (it speaks silence!)
+      const hindiMissing = status !== null && status.ready && !status.hasHindi;
+      const useEnglishFallback =
+        cfg.lang === 'english' || forceEnglish || (cfg.lang === 'hindi' && hindiMissing);
+
+      let spokenText = lineText;
+      let langTag = 'hi-IN';
+
+      if (cfg.lang === 'english') {
+        langTag = 'en-IN';
+        spokenText = lineText;
+      } else if (useEnglishFallback) {
+        langTag = 'en-IN';
+        spokenText = fallbackText && fallbackText.trim()
+          ? fallbackText.trim()
+          : hasDevanagari(lineText)
+          ? 'Live cricket commentary update.'
+          : lineText;
+      } else if (cfg.lang === 'hindi') {
+        langTag = 'hi-IN';
+        spokenText = localizeTextToHindiSpeech(lineText);
+      } else {
+        // Hinglish: use Hindi voice + Hindi spoken numbers if installed, else en-IN with crisp digits
+        if (!hindiMissing) {
+          langTag = 'hi-IN';
+          spokenText = localizeTextToHindiSpeech(lineText);
+        } else {
+          langTag = 'en-IN';
+          spokenText = lineText;
+        }
+      }
+
+      const uttId = `cl_${sessionId}_${Date.now()}`;
+      let retriedInEnglish = forceEnglish || useEnglishFallback;
+
+      activeAndroidHandler = (type: string, id: string, info: string) => {
+        if (sessionId !== activeSessionId) return;
+        if (id && id !== uttId) return;
+
+        if (type === 'start') {
+          consecutiveAndroidErrors = 0;
+          options.onLineStart?.(lineText);
+          if (status && status.volume === 0) {
+            options.onStatus?.(
+              'error',
+              'Phone ka Media Volume 0 hai — Volume UP button dabayein!'
+            );
+          } else if (hindiMissing && cfg.lang === 'hindi') {
+            options.onStatus?.(
+              'speaking',
+              'English voice chal rahi hai — Pure Hindi ke liye "Hindi Voice" button se data download karein.'
+            );
+          } else {
+            options.onStatus?.(
+              'speaking',
+              isContinuous ? 'Native Android Non-Stop Commentary ON...' : 'Speaking live...'
+            );
+          }
+          return;
+        }
+
+        if (type === 'done') {
+          clearAndroidFallbackTimer();
+          consecutiveAndroidErrors = 0;
+          if (isContinuous) {
+            scheduleAndroidNext(180);
+          } else {
+            options.onStatus?.('done', 'Ready');
+          }
+          return;
+        }
+
+        if (type === 'error') {
+          clearAndroidFallbackTimer();
+          if (!retriedInEnglish && cfg.lang !== 'english') {
+            retriedInEnglish = true;
+            speakAndroidLine(lineText, fallbackText, true);
+            return;
+          }
+          consecutiveAndroidErrors += 1;
+          options.onStatus?.(
+            'error',
+            `Android TTS issue (${info || 'error'}) — Neeche "Voice Settings" button se Google Speech ON karein.`
+          );
+          if (isContinuous && consecutiveAndroidErrors < 3) {
+            scheduleAndroidNext(1400);
+          }
+        }
+      };
+
+      options.onLineStart?.(lineText);
+      if (status && !status.ready) {
+        options.onStatus?.('speaking', 'Android voice engine start ho raha hai...');
+      } else if (hindiMissing && cfg.lang === 'hindi') {
+        options.onStatus?.(
+          'speaking',
+          'Phone mein Hindi voice pack nahi hai — Hinglish fallback bol raha hai. Niche se Hindi download karein!'
+        );
+      } else if (status?.volume !== 0) {
+        options.onStatus?.(
+          'speaking',
+          isContinuous ? 'Native Android Non-Stop Commentary ON...' : 'Speaking live...'
+        );
+      }
+
+      clearAndroidFallbackTimer();
+      // Safety net: if an OEM phone engine silently drops onDone, keep Non-Stop moving
+      if (isContinuous) {
+        androidFallbackTimer = setTimeout(() => {
+          if (sessionId === activeSessionId) {
+            scheduleAndroidNext(200);
+          }
+        }, 24000);
+      }
+
+      try {
+        const ok = androidBridge.speak(
+          spokenText,
+          langTag,
+          Math.min(1.6, Math.max(0.7, cfg.rate ?? 1.0)),
+          Math.min(1.5, Math.max(0.7, cfg.pitch ?? 1.0)),
+          1.0,
+          cfg.voiceURI || '',
+          uttId
+        );
+        if (!ok && !retriedInEnglish && cfg.lang !== 'english') {
+          speakAndroidLine(lineText, fallbackText, true);
+        }
+      } catch {
+        clearAndroidFallbackTimer();
+        options.onStatus?.(
+          'error',
+          'Voice start nahi ho payi — Phone Settings → Text-to-speech check karein.'
+        );
+      }
+    };
+
+    speakAndroidLine(initialLine, options.fallbackText);
+    return;
+  }
+
+  // === PRIORITY 2: CAPACITOR COMMUNITY TTS PLUGIN FALLBACK ===
+  const nativeTts = getNativeTts();
+  if (nativeTts) {
+    let consecutiveNativeErrors = 0;
+
+    const scheduleNativeNext = (delayMs: number) => {
+      if (sessionId !== activeSessionId || !isContinuous) return;
+      if (nextLineTimer) {
+        clearTimeout(nextLineTimer);
+        nextLineTimer = null;
+      }
+      nextLineTimer = setTimeout(() => {
+        nextLineTimer = null;
+        if (sessionId !== activeSessionId) return;
+        const payload = getNextPayload();
+        if (!payload) {
+          scheduleNativeNext(600);
+          return;
+        }
+        void speakNativeLine(payload.text, payload.fallbackText, true);
+      }, delayMs);
+    };
+
+    const speakNativeLine = async (
+      lineText: string,
+      fallbackText: string | undefined,
+      preferHindi: boolean
+    ) => {
       if (sessionId !== activeSessionId) return;
       const cfg = options.getVoiceConfig?.() || options;
       const langTag =
-        cfg.lang === 'english'
-          ? 'en-IN'
-          : preferHindi
-          ? 'hi-IN'
-          : 'en-IN';
+        cfg.lang === 'english' ? 'en-IN' : preferHindi ? 'hi-IN' : 'en-IN';
       const spokenText =
-        cfg.lang === 'hindi' || (cfg.lang === 'hinglish' && langTag.startsWith('hi'))
+        cfg.lang === 'hindi' && !preferHindi
+          ? fallbackText && fallbackText.trim()
+            ? fallbackText.trim()
+            : hasDevanagari(lineText)
+            ? 'Live cricket commentary update.'
+            : lineText
+          : cfg.lang === 'hindi' || (cfg.lang === 'hinglish' && langTag.startsWith('hi'))
           ? localizeTextToHindiSpeech(lineText)
           : lineText;
 
@@ -283,7 +653,6 @@ export function speakCommentary(text: string, options: SpeakOptions) {
           rate: Math.min(1.6, Math.max(0.7, cfg.rate ?? 1.0)),
           pitch: Math.min(1.5, Math.max(0.7, cfg.pitch ?? 1.0)),
           volume: 1.0,
-          category: 'ambient',
           queueStrategy: 0,
         });
 
@@ -296,9 +665,9 @@ export function speakCommentary(text: string, options: SpeakOptions) {
         }
       } catch {
         if (sessionId !== activeSessionId) return;
-        // Fallback once from hi-IN to en-IN if phone does not have Hindi TTS pack downloaded
+        // Fallback once from hi-IN to en-IN using Romanized Hinglish text
         if (preferHindi && cfg.lang !== 'english') {
-          await speakNativeLine(lineText, false);
+          await speakNativeLine(lineText, fallbackText, false);
           return;
         }
         consecutiveNativeErrors += 1;
@@ -312,15 +681,7 @@ export function speakCommentary(text: string, options: SpeakOptions) {
       }
     };
 
-    // Stop any previous utterance cleanly and start the new line right away
-    nativeTts
-      .stop()
-      .catch(() => {})
-      .finally(() => {
-        if (sessionId === activeSessionId) {
-          void speakNativeLine(initialLine, true);
-        }
-      });
+    void speakNativeLine(initialLine, options.fallbackText, true);
     return;
   }
 
@@ -342,16 +703,16 @@ export function speakCommentary(text: string, options: SpeakOptions) {
       clearTimeout(nextLineTimer);
       nextLineTimer = null;
     }
-    nextLineTimer = setTimeout(() => {
-      nextLineTimer = null;
-      if (sessionId !== activeSessionId) return;
-      const nextText = (options.getNextLine?.() || '').trim();
-      if (!nextText) {
-        scheduleNextLine(600);
-        return;
-      }
-      fireLine(nextText, true);
-    }, delayMs);
+      nextLineTimer = setTimeout(() => {
+        nextLineTimer = null;
+        if (sessionId !== activeSessionId) return;
+        const payload = getNextPayload();
+        if (!payload) {
+          scheduleNextLine(600);
+          return;
+        }
+        fireLine(payload.text, true);
+      }, delayMs);
   };
 
   const fireLine = (lineText: string, allowRetryWithDefault: boolean) => {
@@ -499,9 +860,9 @@ export function speakCommentary(text: string, options: SpeakOptions) {
         }
         const idleMs = Date.now() - lastSpeechActivityMs;
         if (!synth.speaking && !synth.pending && !nextLineTimer && !pendingSpeakTimer && idleMs > 1800) {
-          const nextText = (options.getNextLine?.() || '').trim();
-          if (nextText) {
-            fireLine(nextText, true);
+          const payload = getNextPayload();
+          if (payload) {
+            fireLine(payload.text, true);
           }
         }
         // Guard against frozen Chrome TTSutterance hanging forever (> 26s without boundary/end)
@@ -537,9 +898,10 @@ export function speakCommentary(text: string, options: SpeakOptions) {
 
 export function generateBallCommentary(
   stateAfter: MatchState,
-  event: BallCommentaryEvent
+  event: BallCommentaryEvent,
+  overrideLang?: CommentaryLang
 ): string {
-  const lang = stateAfter.graphics.commentaryLang;
+  const lang = overrideLang || stateAfter.graphics.commentaryLang;
   const batTeam = stateAfter.teams[stateAfter.battingTeamId];
   const bowlTeam = stateAfter.teams[stateAfter.bowlingTeamId];
   const batter =
@@ -717,9 +1079,10 @@ export function generateBallCommentary(
 export function generateFollowUpCommentary(
   state: MatchState,
   lastEvent: BallCommentaryEvent | null,
-  beatIndex: number
+  beatIndex: number,
+  overrideLang?: CommentaryLang
 ): string {
-  const lang = state.graphics.commentaryLang;
+  const lang = overrideLang || state.graphics.commentaryLang;
   const batTeam = state.teams[state.battingTeamId];
   const bowlTeam = state.teams[state.bowlingTeamId];
   const striker = findPlayer(batTeam.players, state.strikerId);

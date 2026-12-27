@@ -291,7 +291,11 @@ export default function App() {
     (
       text: string,
       opts?: MatchState['graphics'],
-      meta?: { continuous?: boolean; ballEvent?: BallCommentaryEvent | null }
+      meta?: {
+        continuous?: boolean;
+        ballEvent?: BallCommentaryEvent | null;
+        fallbackText?: string;
+      }
     ) => {
       const cleaned = sanitizeText(text, 280);
       if (!cleaned) return;
@@ -334,6 +338,7 @@ export default function App() {
         rate: g.commentaryRate,
         pitch: g.commentaryPitch,
         voiceURI: g.commentaryVoiceURI,
+        fallbackText: meta?.fallbackText,
         continuous: shouldLoop,
         getVoiceConfig: () => {
           const cur = matchRef.current.graphics;
@@ -344,17 +349,27 @@ export default function App() {
             voiceURI: cur.commentaryVoiceURI,
           };
         },
-        getNextLine: () => {
+        getNextLineWithFallback: () => {
           const cur = matchRef.current;
           if (!cur.graphics.commentaryEnabled || !cur.graphics.commentaryContinuous) {
-            return '';
+            return null;
           }
           followUpBeatRef.current += 1;
-          return generateFollowUpCommentary(
+          const primary = generateFollowUpCommentary(
             cur,
             lastBallEventRef.current,
             followUpBeatRef.current
           );
+          const fallback =
+            cur.graphics.commentaryLang === 'hindi'
+              ? generateFollowUpCommentary(
+                  cur,
+                  lastBallEventRef.current,
+                  followUpBeatRef.current,
+                  'hinglish'
+                )
+              : undefined;
+          return { text: primary, fallbackText: fallback };
         },
         onLineStart: (spoken) => {
           pushLine(spoken);
@@ -376,7 +391,10 @@ export default function App() {
         : g.commentaryLang === 'english'
         ? 'Hello everyone! Live cricket commentary is ready and working.'
         : 'Namaskar doston! Live cricket commentary bilkul ready hai!';
-    announceCommentary(sample, g, { continuous: false });
+    announceCommentary(sample, g, {
+      continuous: false,
+      fallbackText: 'Namaskar doston! Live cricket commentary bilkul ready hai!',
+    });
   }, [announceCommentary]);
 
   const stopCamera = useCallback(() => {
@@ -485,9 +503,14 @@ export default function App() {
           bowlerName,
         };
         const line = generateBallCommentary(next, ballEvent);
+        const fallback =
+          next.graphics.commentaryLang === 'hindi'
+            ? generateBallCommentary(next, ballEvent, 'hinglish')
+            : undefined;
         announceCommentary(line, next.graphics, {
           continuous: next.graphics.commentaryContinuous,
           ballEvent,
+          fallbackText: fallback,
         });
       }
     },
@@ -554,9 +577,14 @@ export default function App() {
           bowlerName,
         };
         const line = generateBallCommentary(next, ballEvent);
+        const fallback =
+          next.graphics.commentaryLang === 'hindi'
+            ? generateBallCommentary(next, ballEvent, 'hinglish')
+            : undefined;
         announceCommentary(line, next.graphics, {
           continuous: next.graphics.commentaryContinuous,
           ballEvent,
+          fallbackText: fallback,
         });
       }
 
@@ -642,7 +670,10 @@ export default function App() {
           ? 'Live commentary enabled!'
           : 'Live commentary chalu ho gayi hai!',
         next.graphics,
-        { continuous: next.graphics.commentaryContinuous }
+        {
+          continuous: next.graphics.commentaryContinuous,
+          fallbackText: 'Live commentary chalu ho gayi hai!',
+        }
       );
       showToast('Live commentary ON');
     } else {
@@ -669,7 +700,11 @@ export default function App() {
     if (nextContinuous) {
       followUpBeatRef.current = 0;
       const line = generateFollowUpCommentary(next, lastBallEventRef.current, 1);
-      announceCommentary(line, next.graphics, { continuous: true });
+      const fallback =
+        next.graphics.commentaryLang === 'hindi'
+          ? generateFollowUpCommentary(next, lastBallEventRef.current, 1, 'hinglish')
+          : undefined;
+      announceCommentary(line, next.graphics, { continuous: true, fallbackText: fallback });
       showToast('Non-Stop commentary ON');
     } else {
       stopCommentarySpeech();
@@ -703,6 +738,7 @@ export default function App() {
       announceCommentary(msg, next.graphics, {
         continuous: next.graphics.commentaryContinuous,
         ballEvent: null,
+        fallbackText: `Doosri paari shuru! Jeet ke liye target hai ${next.targetScore} run!`,
       });
     }
   }, [announceCommentary, pushUndo, showToast]);
