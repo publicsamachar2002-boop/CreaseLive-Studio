@@ -122,6 +122,8 @@ interface NativeTtsPlugin {
     queueStrategy?: number;
   }): Promise<void>;
   stop(): Promise<void>;
+  isLanguageSupported?(options: { lang: string }): Promise<{ supported: boolean }>;
+  getSupportedLanguages?(): Promise<{ languages: string[] }>;
 }
 
 type AndroidUtteranceHandler = (type: string, id: string, info: string) => void;
@@ -602,6 +604,26 @@ export function speakCommentary(text: string, options: SpeakOptions) {
   if (nativeTts) {
     let consecutiveNativeErrors = 0;
 
+    const checkPluginHindi = async (): Promise<boolean | null> => {
+      try {
+        if (typeof nativeTts.isLanguageSupported === 'function') {
+          const r = await nativeTts.isLanguageSupported({ lang: 'hi-IN' });
+          if (r?.supported) return true;
+          const r2 = await nativeTts.isLanguageSupported({ lang: 'hi' });
+          return Boolean(r2?.supported);
+        }
+        if (typeof nativeTts.getSupportedLanguages === 'function') {
+          const list = await nativeTts.getSupportedLanguages();
+          if (Array.isArray(list?.languages) && list.languages.length > 0) {
+            return list.languages.some((l) => String(l).toLowerCase().startsWith('hi'));
+          }
+        }
+      } catch {
+        // ignore detection errors and try hi-IN directly
+      }
+      return null;
+    };
+
     const scheduleNativeNext = (delayMs: number) => {
       if (sessionId !== activeSessionId || !isContinuous) return;
       if (nextLineTimer) {
@@ -627,23 +649,36 @@ export function speakCommentary(text: string, options: SpeakOptions) {
     ) => {
       if (sessionId !== activeSessionId) return;
       const cfg = options.getVoiceConfig?.() || options;
-      const langTag =
-        cfg.lang === 'english' ? 'en-IN' : preferHindi ? 'hi-IN' : 'en-IN';
+
+      let useHindi = cfg.lang !== 'english' && preferHindi;
+      if (useHindi) {
+        const supported = await checkPluginHindi();
+        if (sessionId !== activeSessionId) return;
+        if (supported === false) {
+          useHindi = false;
+        }
+      }
+
+      const langTag = useHindi ? 'hi-IN' : 'en-IN';
       const spokenText =
-        cfg.lang === 'hindi' && !preferHindi
+        cfg.lang === 'hindi' && !useHindi
           ? fallbackText && fallbackText.trim()
             ? fallbackText.trim()
             : hasDevanagari(lineText)
             ? 'Live cricket commentary update.'
             : lineText
-          : cfg.lang === 'hindi' || (cfg.lang === 'hinglish' && langTag.startsWith('hi'))
+          : cfg.lang === 'hindi' || (cfg.lang === 'hinglish' && useHindi)
           ? localizeTextToHindiSpeech(lineText)
           : lineText;
 
       options.onLineStart?.(lineText);
       options.onStatus?.(
         'speaking',
-        isContinuous ? 'Native Android Non-Stop Commentary ON...' : 'Speaking live...'
+        !useHindi && cfg.lang === 'hindi'
+          ? 'Hinglish voice chal rahi hai (phone mein Hindi voice pack install karein).'
+          : isContinuous
+          ? 'Native Android Non-Stop Commentary ON...'
+          : 'Speaking live...'
       );
 
       try {
@@ -666,7 +701,7 @@ export function speakCommentary(text: string, options: SpeakOptions) {
       } catch {
         if (sessionId !== activeSessionId) return;
         // Fallback once from hi-IN to en-IN using Romanized Hinglish text
-        if (preferHindi && cfg.lang !== 'english') {
+        if (preferHindi && useHindi && cfg.lang !== 'english') {
           await speakNativeLine(lineText, fallbackText, false);
           return;
         }
