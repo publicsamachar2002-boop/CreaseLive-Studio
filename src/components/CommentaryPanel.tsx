@@ -3,6 +3,8 @@ import { Mic2, Play, Radio, Square, Volume2, VolumeX } from 'lucide-react';
 import type { CommentaryLang, GraphicsSettings } from '../types/cricket';
 import {
   getQuickCommentaryLines,
+  isBrowserSpeechSupported,
+  isNativeTtsAvailable,
   isSpeechSupported,
   listSpeechVoices,
   stopCommentarySpeech,
@@ -38,20 +40,22 @@ export function CommentaryPanel({
   const [customLine, setCustomLine] = useState('');
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const supported = isSpeechSupported();
+  const isNative = isNativeTtsAvailable();
+  const browserSpeech = isBrowserSpeechSupported();
 
   useEffect(() => {
-    if (!supported) return;
+    if (!browserSpeech) return;
     const load = () => setVoices(listSpeechVoices());
     load();
     const t1 = setTimeout(load, 250);
     const t2 = setTimeout(load, 900);
-    window.speechSynthesis.addEventListener?.('voiceschanged', load);
+    window.speechSynthesis?.addEventListener?.('voiceschanged', load);
     return () => {
       clearTimeout(t1);
       clearTimeout(t2);
-      window.speechSynthesis.removeEventListener?.('voiceschanged', load);
+      window.speechSynthesis?.removeEventListener?.('voiceschanged', load);
     };
-  }, [supported]);
+  }, [browserSpeech]);
 
   const quickLines = getQuickCommentaryLines(graphics.commentaryLang);
 
@@ -73,7 +77,9 @@ export function CommentaryPanel({
               Live Voice Commentary (Unlimited · No API Limit)
             </h3>
             <p className="text-[11px] text-slate-400">
-              {voices.length > 0
+              {isNative
+                ? 'Native Android Hindi Voice Ready · Non-Stop mode bolta rahega (100% Free & Offline)!'
+                : voices.length > 0
                 ? `${voices.length} device voices ready · Non-Stop mode bolta rahega jab tak agli ball na aaye!`
                 : 'Uses built-in browser voice — tap Test Voice to unlock audio.'}
             </p>

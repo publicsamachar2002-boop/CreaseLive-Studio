@@ -78,7 +78,40 @@ function clearAllTimers() {
   }
 }
 
-export function isSpeechSupported(): boolean {
+interface NativeTtsPlugin {
+  speak(options: {
+    text: string;
+    lang?: string;
+    rate?: number;
+    pitch?: number;
+    volume?: number;
+    category?: string;
+    queueStrategy?: number;
+  }): Promise<void>;
+  stop(): Promise<void>;
+}
+
+function getNativeTts(): NativeTtsPlugin | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    Capacitor?: {
+      Plugins?: {
+        TextToSpeech?: NativeTtsPlugin;
+      };
+    };
+  };
+  const plugin = w.Capacitor?.Plugins?.TextToSpeech;
+  if (plugin && typeof plugin.speak === 'function') {
+    return plugin;
+  }
+  return null;
+}
+
+export function isNativeTtsAvailable(): boolean {
+  return getNativeTts() !== null;
+}
+
+export function isBrowserSpeechSupported(): boolean {
   return (
     typeof window !== 'undefined' &&
     'speechSynthesis' in window &&
@@ -86,8 +119,12 @@ export function isSpeechSupported(): boolean {
   );
 }
 
+export function isSpeechSupported(): boolean {
+  return isNativeTtsAvailable() || isBrowserSpeechSupported();
+}
+
 export function listSpeechVoices(): SpeechSynthesisVoice[] {
-  if (!isSpeechSupported()) return [];
+  if (!isBrowserSpeechSupported()) return [];
   try {
     const raw = window.speechSynthesis.getVoices() || [];
     const byUri = new Map<string, SpeechSynthesisVoice>();
@@ -107,14 +144,16 @@ export function listSpeechVoices(): SpeechSynthesisVoice[] {
 export function stopCommentarySpeech() {
   activeSessionId += 1;
   clearAllTimers();
-  if (!isSpeechSupported()) {
-    activeUtterance = null;
-    return;
+  const nativeTts = getNativeTts();
+  if (nativeTts) {
+    nativeTts.stop().catch(() => {});
   }
-  try {
-    window.speechSynthesis.cancel();
-  } catch {
-    // ignore
+  if (isBrowserSpeechSupported()) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // ignore
+    }
   }
   activeUtterance = null;
 }
@@ -193,8 +232,99 @@ export function speakCommentary(text: string, options: SpeakOptions) {
   clearAllTimers();
 
   const isContinuous = Boolean(options.continuous && options.getNextLine);
+  const nativeTts = getNativeTts();
 
-  if (!isSpeechSupported()) {
+  // === NATIVE ANDROID / CAPACITOR APK TTS ENGINE ===
+  if (nativeTts) {
+    let consecutiveNativeErrors = 0;
+
+    const scheduleNativeNext = (delayMs: number) => {
+      if (sessionId !== activeSessionId || !isContinuous || !options.getNextLine) return;
+      if (nextLineTimer) {
+        clearTimeout(nextLineTimer);
+        nextLineTimer = null;
+      }
+      nextLineTimer = setTimeout(() => {
+        nextLineTimer = null;
+        if (sessionId !== activeSessionId) return;
+        const nextText = (options.getNextLine?.() || '').trim();
+        if (!nextText) {
+          scheduleNativeNext(600);
+          return;
+        }
+        void speakNativeLine(nextText, true);
+      }, delayMs);
+    };
+
+    const speakNativeLine = async (lineText: string, preferHindi: boolean) => {
+      if (sessionId !== activeSessionId) return;
+      const cfg = options.getVoiceConfig?.() || options;
+      const langTag =
+        cfg.lang === 'english'
+          ? 'en-IN'
+          : preferHindi
+          ? 'hi-IN'
+          : 'en-IN';
+      const spokenText =
+        cfg.lang === 'hindi' || (cfg.lang === 'hinglish' && langTag.startsWith('hi'))
+          ? localizeTextToHindiSpeech(lineText)
+          : lineText;
+
+      options.onLineStart?.(lineText);
+      options.onStatus?.(
+        'speaking',
+        isContinuous ? 'Native Android Non-Stop Commentary ON...' : 'Speaking live...'
+      );
+
+      try {
+        await nativeTts.speak({
+          text: spokenText,
+          lang: langTag,
+          rate: Math.min(1.6, Math.max(0.7, cfg.rate ?? 1.0)),
+          pitch: Math.min(1.5, Math.max(0.7, cfg.pitch ?? 1.0)),
+          volume: 1.0,
+          category: 'ambient',
+          queueStrategy: 0,
+        });
+
+        if (sessionId !== activeSessionId) return;
+        consecutiveNativeErrors = 0;
+        if (isContinuous) {
+          scheduleNativeNext(220);
+        } else {
+          options.onStatus?.('done', 'Ready');
+        }
+      } catch {
+        if (sessionId !== activeSessionId) return;
+        // Fallback once from hi-IN to en-IN if phone does not have Hindi TTS pack downloaded
+        if (preferHindi && cfg.lang !== 'english') {
+          await speakNativeLine(lineText, false);
+          return;
+        }
+        consecutiveNativeErrors += 1;
+        options.onStatus?.(
+          'error',
+          'Phone mein Google Text-to-Speech (Hindi voice) ON karein — Settings → Accessibility → Text-to-speech.'
+        );
+        if (isContinuous && consecutiveNativeErrors < 3) {
+          scheduleNativeNext(1400);
+        }
+      }
+    };
+
+    // Stop any previous utterance cleanly and start the new line right away
+    nativeTts
+      .stop()
+      .catch(() => {})
+      .finally(() => {
+        if (sessionId === activeSessionId) {
+          void speakNativeLine(initialLine, true);
+        }
+      });
+    return;
+  }
+
+  if (!isBrowserSpeechSupported()) {
     options.onLineStart?.(initialLine);
     options.onStatus?.(
       'unsupported',

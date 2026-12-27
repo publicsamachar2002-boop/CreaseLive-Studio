@@ -64,8 +64,8 @@ jobs:
       - name: Build production web app
         run: npm run build
 
-      - name: Install Capacitor Android tooling
-        run: npm install --no-save --no-audit --no-fund --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+      - name: Install Capacitor Android tooling & native TTS voice plugin
+        run: npm install --no-audit --no-fund --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor-community/text-to-speech@6
 
       - name: Generate and sync Android project
         run: |
@@ -74,6 +74,8 @@ jobs:
           fi
           npx cap sync android
           echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
+          echo "Registered Capacitor plugins:"
+          cat android/app/src/main/assets/capacitor.plugins.json || true
 
       - name: Configure Android permissions for camera, mic & TTS voice commentary
         run: |
