@@ -77,19 +77,32 @@ jobs:
           echo "Registered Capacitor plugins:"
           cat android/app/src/main/assets/capacitor.plugins.json || true
 
-      - name: Backup default Android files & install native Hindi TTS bridge
+      - name: Configure Android permissions for camera, mic & TTS voice commentary
         run: |
-          MAIN_ACT="$(find android/app/src/main/java -name MainActivity.java | head -n 1)"
-          if [ -n "$MAIN_ACT" ]; then
-            echo "MAIN_ACT=$MAIN_ACT" >> "$GITHUB_ENV"
-            cp "$MAIN_ACT" /tmp/MainActivity.default.java
-          fi
-          cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.default.xml
-          if ! node scripts/setup-android-tts.mjs android; then
-            echo "::warning::setup-android-tts.mjs failed; keeping default Android files with Capacitor TTS plugin"
-            [ -n "$MAIN_ACT" ] && cp /tmp/MainActivity.default.java "$MAIN_ACT"
-            cp /tmp/AndroidManifest.default.xml android/app/src/main/AndroidManifest.xml
-          fi
+          node -e '
+            const fs = require("fs");
+            const p = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(p, "utf8");
+            const perms = [
+              "android.permission.INTERNET",
+              "android.permission.CAMERA",
+              "android.permission.RECORD_AUDIO",
+              "android.permission.MODIFY_AUDIO_SETTINGS"
+            ];
+            let inject = "";
+            for (const perm of perms) {
+              if (!xml.includes(perm)) {
+                inject += `    <uses-permission android:name="${perm}" />\n`;
+              }
+            }
+            if (!xml.includes("android.intent.action.TTS_SERVICE")) {
+              inject += `    <queries>\n        <intent>\n            <action android:name="android.intent.action.TTS_SERVICE" />\n        </intent>\n    </queries>\n`;
+            }
+            if (inject) {
+              xml = xml.replace("<application", inject + "\n    <application");
+              fs.writeFileSync(p, xml, "utf8");
+            }
+          '
 
       - name: Set Android app icon from Breaking 24 Sports logo
         run: |
@@ -109,50 +122,11 @@ jobs:
             fi
           fi
 
-      - name: Build Debug APK (with automatic safe fallback)
+      - name: Build Debug APK
         working-directory: android
         run: |
           chmod +x gradlew
-          set -o pipefail
-          if ./gradlew assembleDebug --no-daemon 2>&1 | tee ../gradle-attempt1.log; then
-            echo "### APK Built Successfully (Full Native Android TTS + Capacitor TTS)" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          echo "::warning::Custom MainActivity TTS build failed; retrying with proven Capacitor TTS plugin build..."
-          {
-            echo "### Attempt 1 Log (Custom MainActivity)"
-            echo '```text'
-            grep -nE "error:|FAILED|FAILURE:|What went wrong" -A 3 ../gradle-attempt1.log | tail -n 35 || tail -n 35 ../gradle-attempt1.log
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          if [ -n "${MAIN_ACT:-}" ] && [ -f /tmp/MainActivity.default.java ]; then
-            cp /tmp/MainActivity.default.java "../$MAIN_ACT"
-          fi
-
-          if ./gradlew assembleDebug --no-daemon 2>&1 | tee ../gradle-attempt2.log; then
-            echo "### APK Built Successfully (Capacitor TTS Engine + Hindi/Hinglish Fallback)" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          echo "::warning::Patched Manifest retry failed; restoring default AndroidManifest.xml and building..."
-          if [ -f /tmp/AndroidManifest.default.xml ]; then
-            cp /tmp/AndroidManifest.default.xml app/src/main/AndroidManifest.xml
-          fi
-
-          if ./gradlew assembleDebug --no-daemon 2>&1 | tee ../gradle-attempt3.log; then
-            echo "### APK Built Successfully (Default Android Template + Capacitor TTS)" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          {
-            echo "### APK Build Failed — Error Log"
-            echo '```text'
-            grep -nE "error:|FAILED|FAILURE:|What went wrong" -A 3 ../gradle-attempt3.log | tail -n 50 || tail -n 50 ../gradle-attempt3.log
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit 1
+          ./gradlew assembleDebug --no-daemon
 
       - name: Upload downloadable APK artifact
         uses: actions/upload-artifact@v5
