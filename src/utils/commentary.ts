@@ -84,6 +84,7 @@ export interface NativeVoiceItem {
 }
 
 let cachedNativeHindiSupported: boolean | null = null;
+let cachedNativeLanguages: string[] = [];
 let cachedNativeVoices: NativeVoiceItem[] = [];
 
 export function isNativeTtsAvailable(): boolean {
@@ -123,8 +124,10 @@ export async function listNativeTtsVoices(): Promise<NativeVoiceItem[]> {
         if (l.startsWith('hi-in')) return 0;
         if (l.startsWith('hi')) return 1;
         if (l.startsWith('en-in')) return 2;
-        if (l.startsWith('en')) return 3;
-        return 4;
+        if (l.startsWith('en-gb')) return 3;
+        if (l.startsWith('en-us')) return 4;
+        if (l.startsWith('en')) return 5;
+        return 6;
       };
       const dr = rank(a) - rank(b);
       if (dr !== 0) return dr;
@@ -138,6 +141,23 @@ export async function listNativeTtsVoices(): Promise<NativeVoiceItem[]> {
   } catch {
     return [];
   }
+}
+
+export async function listNativeTtsLanguages(): Promise<string[]> {
+  if (!isNativeTtsAvailable()) return [];
+  try {
+    const res = await TextToSpeech.getSupportedLanguages();
+    if (Array.isArray(res?.languages) && res.languages.length > 0) {
+      cachedNativeLanguages = res.languages.map((l) => String(l));
+      if (cachedNativeLanguages.some((l) => l.toLowerCase().startsWith('hi'))) {
+        cachedNativeHindiSupported = true;
+      }
+      return cachedNativeLanguages;
+    }
+  } catch {
+    // ignore if TTS engine is still initializing
+  }
+  return cachedNativeLanguages;
 }
 
 export async function checkNativeHindiSupport(forceRefresh = false): Promise<boolean | null> {
@@ -156,16 +176,55 @@ export async function checkNativeHindiSupport(forceRefresh = false): Promise<boo
       cachedNativeHindiSupported = true;
       return true;
     }
-    const list = await TextToSpeech.getSupportedLanguages();
-    if (Array.isArray(list?.languages) && list.languages.length > 0) {
-      const found = list.languages.some((l) => String(l).toLowerCase().startsWith('hi'));
+    const langs = await listNativeTtsLanguages();
+    if (langs.length > 0) {
+      const found = langs.some((l) => l.toLowerCase().startsWith('hi'));
       cachedNativeHindiSupported = found;
       return found;
     }
   } catch {
-    // ignore detection errors and fall back cleanly when speaking
+    // engine may still be initializing — do NOT cache false
   }
   return null;
+}
+
+async function resolveNativeLanguage(preferred: CommentaryLang): Promise<{
+  langTag: string;
+  isHindi: boolean;
+}> {
+  const candidates =
+    preferred === 'english'
+      ? ['en-IN', 'en-GB', 'en-US', 'en']
+      : ['hi-IN', 'hi', 'en-IN', 'en-GB', 'en-US', 'en'];
+
+  for (const tag of candidates) {
+    try {
+      const res = await TextToSpeech.isLanguageSupported({ lang: tag });
+      if (res?.supported) {
+        return { langTag: tag, isHindi: tag.toLowerCase().startsWith('hi') };
+      }
+    } catch {
+      // engine not ready yet — fall through to getSupportedLanguages
+    }
+  }
+
+  const langs = await listNativeTtsLanguages();
+  if (langs.length > 0) {
+    if (preferred !== 'english') {
+      const hi = langs.find((l) => l.toLowerCase().startsWith('hi'));
+      if (hi) return { langTag: hi, isHindi: true };
+    }
+    const enIn = langs.find((l) => l.toLowerCase().startsWith('en-in'));
+    if (enIn) return { langTag: enIn, isHindi: false };
+    const en = langs.find((l) => l.toLowerCase().startsWith('en'));
+    if (en) return { langTag: en, isHindi: false };
+    return { langTag: langs[0], isHindi: langs[0].toLowerCase().startsWith('hi') };
+  }
+
+  return {
+    langTag: preferred === 'english' ? 'en-US' : 'hi-IN',
+    isHindi: preferred !== 'english',
+  };
 }
 
 export async function openNativeTtsInstall(): Promise<void> {
@@ -311,21 +370,6 @@ export function speakCommentary(text: string, options: SpeakOptions) {
   if (isNativeTtsAvailable()) {
     let consecutiveNativeErrors = 0;
 
-    const pickNativeVoiceIndex = (lang: CommentaryLang, voiceURI?: string): number | undefined => {
-      if (voiceURI && /^\d+$/.test(voiceURI)) {
-        return Number(voiceURI);
-      }
-      if (!cachedNativeVoices.length) return undefined;
-      if (lang === 'hindi' || lang === 'hinglish') {
-        const hi = cachedNativeVoices.find((v) => v.lang.toLowerCase().startsWith('hi-in'));
-        if (hi) return hi.index;
-        const hiAny = cachedNativeVoices.find((v) => v.lang.toLowerCase().startsWith('hi'));
-        if (hiAny) return hiAny.index;
-      }
-      const enIn = cachedNativeVoices.find((v) => v.lang.toLowerCase().startsWith('en-in'));
-      return enIn ? enIn.index : undefined;
-    };
-
     const scheduleNativeNext = (delayMs: number) => {
       if (sessionId !== activeSessionId || !isContinuous) return;
       if (nextLineTimer) {
@@ -340,28 +384,33 @@ export function speakCommentary(text: string, options: SpeakOptions) {
           scheduleNativeNext(600);
           return;
         }
-        void speakNativeLine(payload.text, payload.fallbackText, true);
+        void speakNativeLine(payload.text, payload.fallbackText, 0, false);
       }, delayMs);
     };
 
     const speakNativeLine = async (
       lineText: string,
       fallbackText: string | undefined,
-      preferHindi: boolean
+      initRetries: number,
+      forceNonHindi: boolean
     ) => {
       if (sessionId !== activeSessionId) return;
       const cfg = options.getVoiceConfig?.() || options;
 
-      let useHindi = cfg.lang !== 'english' && preferHindi;
-      if (useHindi) {
-        const supported = await checkNativeHindiSupport(false);
-        if (sessionId !== activeSessionId) return;
-        if (supported === false) {
-          useHindi = false;
-        }
+      const resolved = forceNonHindi
+        ? await resolveNativeLanguage('english')
+        : await resolveNativeLanguage(cfg.lang);
+      if (sessionId !== activeSessionId) return;
+
+      const langTag = resolved.langTag;
+      const useHindi = resolved.isHindi && !forceNonHindi;
+
+      if (!useHindi && cfg.lang !== 'english') {
+        cachedNativeHindiSupported = false;
+      } else if (useHindi) {
+        cachedNativeHindiSupported = true;
       }
 
-      const langTag = useHindi ? 'hi-IN' : 'en-IN';
       const spokenText =
         cfg.lang === 'hindi' && !useHindi
           ? fallbackText && fallbackText.trim()
@@ -373,19 +422,24 @@ export function speakCommentary(text: string, options: SpeakOptions) {
           ? localizeTextToHindiSpeech(lineText)
           : lineText;
 
-      const selectedVoiceIdx = pickNativeVoiceIndex(
-        useHindi ? cfg.lang : 'english',
-        cfg.voiceURI
-      );
+      // Only pass explicit numeric voice index if the user manually picked one matching this language
+      let selectedVoiceIdx: number | undefined;
+      if (cfg.voiceURI && /^\d+$/.test(cfg.voiceURI)) {
+        const idx = Number(cfg.voiceURI);
+        const match = cachedNativeVoices.find((v) => v.index === idx);
+        if (match && match.lang.toLowerCase().startsWith(langTag.slice(0, 2).toLowerCase())) {
+          selectedVoiceIdx = idx;
+        }
+      }
 
       options.onLineStart?.(lineText);
       options.onStatus?.(
         'speaking',
         !useHindi && cfg.lang === 'hindi'
-          ? 'Hinglish voice chal rahi hai — pure Hindi ke liye "Install Hindi Voice" dabayein.'
+          ? `Hinglish voice (${langTag}) — pure Hindi ke liye "Install Hindi Voice" dabayein.`
           : isContinuous
-          ? 'Native Android Non-Stop Commentary ON...'
-          : 'Speaking live...'
+          ? `Live Commentary ON (${langTag})...`
+          : `Speaking live (${langTag})...`
       );
 
       try {
@@ -395,7 +449,7 @@ export function speakCommentary(text: string, options: SpeakOptions) {
           rate: Math.min(1.6, Math.max(0.7, cfg.rate ?? 1.0)),
           pitch: Math.min(1.5, Math.max(0.7, cfg.pitch ?? 1.0)),
           volume: 1.0,
-          voice: selectedVoiceIdx,
+          ...(selectedVoiceIdx !== undefined ? { voice: selectedVoiceIdx } : {}),
           queueStrategy: 0,
         });
 
@@ -408,17 +462,37 @@ export function speakCommentary(text: string, options: SpeakOptions) {
         }
       } catch (err) {
         if (sessionId !== activeSessionId) return;
-        // Fallback once from hi-IN to en-IN with Romanized Hinglish text
-        if (preferHindi && useHindi && cfg.lang !== 'english') {
-          cachedNativeHindiSupported = false;
-          await speakNativeLine(lineText, fallbackText, false);
+        const rawMsg =
+          err instanceof Error
+            ? err.message
+            : typeof err === 'string'
+            ? err
+            : '';
+        const lowerMsg = rawMsg.toLowerCase();
+
+        // Retry cleanly if Android TextToSpeech engine is still initializing on first app open
+        if (lowerMsg.includes('not yet initialized') && initRetries < 3) {
+          options.onStatus?.('speaking', 'Android voice engine start ho raha hai...');
+          nextLineTimer = setTimeout(() => {
+            nextLineTimer = null;
+            if (sessionId === activeSessionId) {
+              void speakNativeLine(lineText, fallbackText, initRetries + 1, forceNonHindi);
+            }
+          }, 650);
           return;
         }
+
+        // If Hindi failed on this phone, retry automatically using English/Hinglish voice
+        if (useHindi && !forceNonHindi && cfg.lang !== 'english') {
+          cachedNativeHindiSupported = false;
+          await speakNativeLine(lineText, fallbackText, initRetries, true);
+          return;
+        }
+
         consecutiveNativeErrors += 1;
-        const msg = err instanceof Error ? err.message : '';
         options.onStatus?.(
           'error',
-          `Voice error${msg ? ` (${msg})` : ''} — Media Volume ON karein ya "Install Hindi Voice" button dabayein.`
+          `Voice error${rawMsg ? ` (${rawMsg})` : ''} — Media Volume ON karein ya "Install Hindi Voice" button dabayein.`
         );
         if (isContinuous && consecutiveNativeErrors < 3) {
           scheduleNativeNext(1400);
@@ -426,7 +500,7 @@ export function speakCommentary(text: string, options: SpeakOptions) {
       }
     };
 
-    void speakNativeLine(initialLine, options.fallbackText, true);
+    void speakNativeLine(initialLine, options.fallbackText, 0, false);
     return;
   }
 

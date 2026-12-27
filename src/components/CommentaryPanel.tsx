@@ -7,6 +7,7 @@ import {
   isBrowserSpeechSupported,
   isNativeTtsAvailable,
   isSpeechSupported,
+  listNativeTtsLanguages,
   listNativeTtsVoices,
   listSpeechVoices,
   openNativeTtsInstall,
@@ -44,6 +45,7 @@ export function CommentaryPanel({
   const [customLine, setCustomLine] = useState('');
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [nativeVoices, setNativeVoices] = useState<NativeVoiceItem[]>([]);
+  const [nativeLangCount, setNativeLangCount] = useState<number>(0);
   const [nativeHasHindi, setNativeHasHindi] = useState<boolean | null>(null);
   const isNative = isNativeTtsAvailable();
   const browserSpeech = isBrowserSpeechSupported();
@@ -53,19 +55,23 @@ export function CommentaryPanel({
     if (!isNative) return;
     let active = true;
     const loadNative = async () => {
-      const [list, hiOk] = await Promise.all([
+      const [list, langs, hiOk] = await Promise.all([
         listNativeTtsVoices(),
+        listNativeTtsLanguages(),
         checkNativeHindiSupport(false),
       ]);
       if (!active) return;
       setNativeVoices(list);
+      setNativeLangCount(langs.length);
       setNativeHasHindi(hiOk);
     };
     void loadNative();
-    const t = setTimeout(() => void loadNative(), 1200);
+    const t1 = setTimeout(() => void loadNative(), 800);
+    const t2 = setTimeout(() => void loadNative(), 2200);
     return () => {
       active = false;
-      clearTimeout(t);
+      clearTimeout(t1);
+      clearTimeout(t2);
     };
   }, [isNative]);
 
@@ -105,8 +111,8 @@ export function CommentaryPanel({
             <p className="text-[11px] text-slate-400">
               {isNative
                 ? nativeHasHindi === false
-                  ? 'Native Android Voice Ready (Hinglish fallback ON — Hindi pack install karein)'
-                  : `Native Android Voice Ready${nativeVoices.length > 0 ? ` · ${nativeVoices.length} voices` : ''} · 100% Free & Offline!`
+                  ? `Android Voice Ready (${nativeLangCount} langs · Hinglish fallback ON)`
+                  : `Native Android Voice Ready${nativeVoices.length > 0 ? ` · ${nativeVoices.length} voices` : nativeLangCount > 0 ? ` · ${nativeLangCount} langs` : ''} · Offline!`
                 : voices.length > 0
                 ? `${voices.length} device voices ready · Non-Stop mode bolta rahega jab tak agli ball na aaye!`
                 : 'Uses built-in browser voice — tap Test Voice to unlock audio.'}
