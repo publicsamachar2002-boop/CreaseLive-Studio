@@ -156,8 +156,8 @@ export function CommentaryPanel({
           <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-900 border border-slate-800">
             {(
               [
+                { id: 'hindi', label: 'हिंदी' },
                 { id: 'hinglish', label: 'Hinglish' },
-                { id: 'hindi', label: 'Hindi' },
                 { id: 'english', label: 'English' },
               ] as Array<{ id: CommentaryLang; label: string }>
             ).map((opt) => (

@@ -22,6 +22,13 @@ import {
   getCurrentPhaseLabel,
   getProjectedScores,
 } from './matchAnalytics';
+import {
+  decimalToHindiWords,
+  localizeTextToHindiSpeech,
+  numberToHindiWords,
+  oversToHindiWords,
+  phaseToHindiLabel,
+} from './hindiNumbers';
 
 export type SpeechStatus = 'idle' | 'speaking' | 'done' | 'error' | 'unsupported';
 
@@ -137,11 +144,11 @@ function selectBestVoice(
   }
 
   if (lang === 'hinglish') {
-    // Indian English voices pronounce Hinglish much more clearly than US/UK voices
+    // Prefer Hindi voice first so numbers like 24, 25 are pronounced in Hindi instead of English
     return (
-      voices.find((v) => lower(v).startsWith('en-in')) ||
       voices.find((v) => lower(v).startsWith('hi-in')) ||
       voices.find((v) => lower(v).startsWith('hi')) ||
+      voices.find((v) => lower(v).startsWith('en-in')) ||
       voices.find((v) => lower(v).startsWith('en-gb')) ||
       voices.find((v) => lower(v).startsWith('en-')) ||
       voices[0]
@@ -227,26 +234,35 @@ export function speakCommentary(text: string, options: SpeakOptions) {
         synth.resume();
       }
 
-      const utter = new SpeechSynthesisUtterance(lineText);
-      utter.rate = Math.min(1.5, Math.max(0.7, cfg.rate ?? 1.05));
-      utter.pitch = Math.min(1.4, Math.max(0.7, cfg.pitch ?? 1.0));
-      utter.volume = 1;
-
       const voices = listSpeechVoices();
       const chosen = allowRetryWithDefault
         ? selectBestVoice(voices, cfg.lang, cfg.voiceURI)
         : undefined;
 
+      const resolvedLang = chosen
+        ? chosen.lang
+        : cfg.lang === 'hindi'
+        ? 'hi-IN'
+        : cfg.lang === 'hinglish'
+        ? 'hi-IN'
+        : 'en-US';
+
+      // Convert every digit/decimal/score into pure Hindi words so TTS never says "twenty-five"
+      const useHindiNumbers =
+        cfg.lang === 'hindi' ||
+        (cfg.lang === 'hinglish' && resolvedLang.toLowerCase().startsWith('hi'));
+      const spokenText = useHindiNumbers ? localizeTextToHindiSpeech(lineText) : lineText;
+
+      const utter = new SpeechSynthesisUtterance(spokenText);
+      utter.rate = Math.min(1.5, Math.max(0.7, cfg.rate ?? 1.05));
+      utter.pitch = Math.min(1.4, Math.max(0.7, cfg.pitch ?? 1.0));
+      utter.volume = 1;
+
       if (chosen) {
         utter.voice = chosen;
         utter.lang = chosen.lang;
       } else {
-        utter.lang =
-          cfg.lang === 'hindi'
-            ? 'hi-IN'
-            : cfg.lang === 'hinglish'
-            ? 'en-IN'
-            : 'en-US';
+        utter.lang = resolvedLang;
       }
 
       utter.onstart = () => {
@@ -415,7 +431,7 @@ export function generateBallCommentary(
 
   const chaseNoteHindi =
     need !== null && need > 0 && ballsLeft > 0
-      ? ` अब जीत के लिए ${ballsLeft} गेंदों में ${need} रन चाहिए।`
+      ? ` अब जीत के लिए ${numberToHindiWords(ballsLeft)} गेंदों में ${numberToHindiWords(need)} रन चाहिए।`
       : need !== null && need <= 0
       ? ` और ${batTeam.name} ने यह मुकाबला जीत लिया है!`
       : '';
@@ -432,7 +448,7 @@ export function generateBallCommentary(
       return (
         pickUnique([
           `बड़ा विकेट! ${bowler} ने कमाल कर दिया, ${batter} आउट हो गए।`,
-          `आउट! शानदार गेंदबाजी ${bowler} की, स्कोर ${stateAfter.runs} पर ${stateAfter.wickets} विकेट।`,
+          `आउट! शानदार गेंदबाजी ${bowler} की, स्कोर ${numberToHindiWords(stateAfter.runs)} रन पर ${numberToHindiWords(stateAfter.wickets)} विकेट।`,
           `ये गई विकेट! ${batter} को पवेलियन लौटना होगा!`,
         ]) + chaseNoteHindi
       );
@@ -457,7 +473,7 @@ export function generateBallCommentary(
 
   if (event.extraType === 'wide') {
     if (lang === 'hindi')
-      return `वाइड गेंद ${bowler} की, अतिरिक्त रन जुड़ा। स्कोर ${stateAfter.runs} पर ${stateAfter.wickets}।`;
+      return `वाइड गेंद ${bowler} की, एक अतिरिक्त रन जुड़ा। स्कोर ${numberToHindiWords(stateAfter.runs)} रन पर ${numberToHindiWords(stateAfter.wickets)} विकेट।`;
     if (lang === 'english')
       return `Wide ball from ${bowler}, extra run added. Score moves to ${stateAfter.runs} for ${stateAfter.wickets}.`;
     return `Wide ball ${bowler} ki, ek extra run mila. Score ${stateAfter.runs} par ${stateAfter.wickets}.`;
@@ -472,7 +488,8 @@ export function generateBallCommentary(
   }
 
   if (event.extraType === 'bye' || event.extraType === 'legbye') {
-    if (lang === 'hindi') return `बाय का रन, स्कोर ${stateAfter.runs}।`;
+    if (lang === 'hindi')
+      return `बाय का अतिरिक्त रन मिला, स्कोर हुआ ${numberToHindiWords(stateAfter.runs)} रन।`;
     if (lang === 'english') return `Extras run taken. Score moves to ${stateAfter.runs}.`;
     return `Extra run mila, score hua ${stateAfter.runs} par ${stateAfter.wickets}.`;
   }
@@ -511,7 +528,7 @@ export function generateBallCommentary(
         pickUnique([
           `खूबसूरत चौका! ${batter} ने गैप ढूंढकर गेंद बाउंड्री के बाहर भेज दी!`,
           `चार रन! बेहतरीन टाइमिंग, ${bowler} की गेंद पर शानदार शॉट।`,
-          `चौका! स्कोर बढ़कर ${stateAfter.runs} पर ${stateAfter.wickets}।`,
+          `चौका! स्कोर बढ़कर हुआ ${numberToHindiWords(stateAfter.runs)} रन पर ${numberToHindiWords(stateAfter.wickets)} विकेट।`,
         ]) + chaseNoteHindi
       );
     }
@@ -553,7 +570,7 @@ export function generateBallCommentary(
   }
 
   if (lang === 'hindi') {
-    return `${event.runsBat} रन, ${batter} ने स्ट्राइक घुमाई। स्कोर ${stateAfter.runs} पर ${stateAfter.wickets}।${chaseNoteHindi}`;
+    return `${numberToHindiWords(event.runsBat)} रन, ${batter} ने स्ट्राइक घुमाई। स्कोर हुआ ${numberToHindiWords(stateAfter.runs)} रन पर ${numberToHindiWords(stateAfter.wickets)} विकेट।${chaseNoteHindi}`;
   }
   if (lang === 'english') {
     return `${event.runsBat} run${event.runsBat > 1 ? 's' : ''} taken, score moves to ${stateAfter.runs} for ${stateAfter.wickets}.${chaseNoteEnglish}`;
@@ -608,60 +625,66 @@ export function generateFollowUpCommentary(
   const eventLines: string[] = [];
 
   if (lang === 'hindi') {
+    const hiOvers = oversToHindiWords(state.legalBalls);
+    const hiPhase = phaseToHindiLabel(phase);
+    const hiLastFow = lastFow
+      ? `${numberToHindiWords(lastFow.score)} रन पर`
+      : '';
+
     if (isSix) {
       eventLines.push(
         `दर्शकों में जबरदस्त जोश है! ${eventBatter} के उस शानदार छक्के की गूंज पूरे स्टेडियम में सुनाई दे रही है!`,
         `क्या लाजवाब टाइमिंग थी! गेंद सीधे दर्शकों के बीच जा गिरी और ${eventBowler} अब गहरे दबाव में नजर आ रहे हैं।`,
         `अब कप्तान और ${eventBowler} को फील्डिंग पर फिर से चर्चा करनी होगी क्योंकि ${eventBatter} पूरी लय में हैं।`,
-        `बैट की आवाज से ही पता चल गया था कि गेंद बाउंड्री के पार जाने वाली है! पूरा मैदान खड़ा होकर तालियां बजा रहा है।`,
-        `इस पारी में अब तक कुल ${state.sixes} छक्के और ${state.fours} चौके लग चुके हैं, कमाल की आक्रामक बल्लेबाजी!`
+        `बल्ले की आवाज से ही पता चल गया था कि गेंद सीमा रेखा के पार जाने वाली है! पूरा मैदान खड़ा होकर तालियां बजा रहा है।`,
+        `इस पारी में अब तक कुल ${numberToHindiWords(state.sixes)} छक्के और ${numberToHindiWords(state.fours)} चौके लग चुके हैं, कमाल की आक्रामक बल्लेबाजी!`
       );
     } else if (isFour) {
       eventLines.push(
-        `फील्डर बस गेंद को देखता रह गया! ${eventBatter} ने बिल्कुल सही गैप में शॉट खेला था।`,
-        `चार रनों से बल्लेबाज का आत्मविश्वास और बढ़ा है, ${eventBowler} को अपनी लाइन और लेंथ ठीक करनी होगी।`,
-        `बेहतरीन फुटवर्क और क्लास! ${eventBatter} आज पूरे फॉर्म में नजर आ रहे हैं।`,
-        `इस पारी में अब तक ${state.fours} चौके और ${state.sixes} छक्के लग चुके हैं।`
+        `क्षेत्ररक्षक बस गेंद को देखता रह गया! ${eventBatter} ने बिल्कुल सही जगह पर शॉट खेला था।`,
+        `इन चार रनों से बल्लेबाज का आत्मविश्वास और बढ़ा है, ${eventBowler} को अपनी लाइन और लंबाई ठीक करनी होगी।`,
+        `बेहतरीन फुटवर्क और कलात्मक बल्लेबाजी! ${eventBatter} आज पूरे रंग में नजर आ रहे हैं।`,
+        `इस पारी में अब तक कुल ${numberToHindiWords(state.fours)} चौके और ${numberToHindiWords(state.sixes)} छक्के लग चुके हैं।`
       );
     } else if (isWicket) {
       eventLines.push(
-        `विकेट के बाद ${bowlTeam.name} के खिलाड़ियों में गजब का जोश है! मैच का रुख बदल सकता है।`,
-        `${eventBowler} की शानदार रणनीति काम कर गई, ${eventBatter} को वापस जाना पड़ा।`,
+        `विकेट गिरने के बाद ${bowlTeam.name} के खिलाड़ियों में गजब का जोश है! मुकाबले का रुख बदल सकता है।`,
+        `${eventBowler} की शानदार रणनीति काम कर गई, ${eventBatter} को वापस पवेलियन जाना पड़ा।`,
         `अब नए बल्लेबाज पर बड़ा दबाव होगा, पहली कुछ गेंदें संभलकर खेलना बहुत जरूरी है।`,
         lastFow
-          ? `पिछला विकेट ${lastFow.batsmanName} का ${lastFow.score} के स्कोर पर ${lastFow.over} ओवर में गिरा था।`
+          ? `पिछला विकेट ${lastFow.batsmanName} का ${hiLastFow} गिरा था, जो गेंदबाजी टीम के लिए बड़ी कामयाबी रही।`
           : `गेंदबाजी टीम को सही समय पर ये बड़ा झटका मिला है।`
       );
     } else if (isNoBall) {
       eventLines.push(
-        `नो बॉल के बाद अब फ्री हिट का गोल्डन मौका है! बल्लेबाज बड़ा शॉट खेलने को तैयार होंगे।`,
+        `नो बॉल के बाद अब फ्री हिट का सुनहरा मौका है! बल्लेबाज बड़ा शॉट खेलने को तैयार होंगे।`,
         `${eventBowler} को अपनी क्रीज का ध्यान रखना होगा, फ्री हिट पर हर कोई बड़े छक्के का इंतजार कर रहा है!`
       );
     } else if (isWide) {
       eventLines.push(
-        `अतिरिक्त रन इस स्तर पर बहुत भारी पड़ते हैं, ${eventBowler} को अब स्टंप्स की लाइन पर गेंद डालनी होगी।`
+        `अतिरिक्त रन इस समय बहुत भारी पड़ते हैं, ${eventBowler} को अब स्टंप्स की सीध में गेंद डालनी होगी।`
       );
     }
 
     const analysisLines = [
-      `लाइव स्कोर की बात करें तो ${batTeam.name} ${state.runs} रन ${state.wickets} विकेट के नुकसान पर है, ${oversStr} ओवर के बाद।`,
-      `क्रीज पर ${striker?.name || 'बल्लेबाज'} ${striker?.runs ?? 0} रन बनाकर खेल रहे हैं ${striker?.balls ?? 0} गेंदों में, स्ट्राइक रेट ${strikerSR} है।`,
-      `दूसरे छोर पर ${nonStriker?.name || 'साथी बल्लेबाज'} ${nonStriker?.runs ?? 0} रन बनाकर अच्छा साथ दे रहे हैं।`,
-      `मौजूदा साझेदारी ${state.partnershipRuns} रनों की हो चुकी है ${state.partnershipBalls} गेंदों में, जो टीम के लिए बहुत अहम है।`,
-      `${bowler?.name || 'गेंदबाज'} के आंकड़े देखें तो ${bowler?.wickets ?? 0} विकेट ${bowler?.runsConceded ?? 0} रन देकर, इकोनॉमी ${bowlerEcon} की है।`,
-      `अभी मैच का ${phase} चल रहा है और करंट रन रेट ${crr} है।`,
+      `ताजा स्कोर की बात करें तो ${batTeam.name} का स्कोर है ${numberToHindiWords(state.runs)} रन पर ${numberToHindiWords(state.wickets)} विकेट, ${hiOvers} के बाद।`,
+      `क्रीज पर ${striker?.name || 'बल्लेबाज'} ${numberToHindiWords(striker?.runs ?? 0)} रन बनाकर खेल रहे हैं ${numberToHindiWords(striker?.balls ?? 0)} गेंदों में, स्ट्राइक रेट ${decimalToHindiWords(strikerSR)} है।`,
+      `दूसरे छोर पर ${nonStriker?.name || 'साथी बल्लेबाज'} ${numberToHindiWords(nonStriker?.runs ?? 0)} रन बनाकर शानदार साथ दे रहे हैं।`,
+      `मौजूदा साझेदारी ${numberToHindiWords(state.partnershipRuns)} रनों की हो चुकी है ${numberToHindiWords(state.partnershipBalls)} गेंदों में, जो टीम के लिए बहुत अहम है।`,
+      `${bowler?.name || 'गेंदबाज'} के आंकड़े देखें तो ${numberToHindiWords(bowler?.wickets ?? 0)} विकेट लिए हैं ${numberToHindiWords(bowler?.runsConceded ?? 0)} रन देकर, इकोनॉमी ${decimalToHindiWords(bowlerEcon)} की है।`,
+      `अभी मुकाबले का ${hiPhase} चल रहा है और वर्तमान रन गति ${decimalToHindiWords(crr)} है।`,
       need !== null && need > 0 && ballsLeft > 0
-        ? `जीत के लिए ${batTeam.name} को ${ballsLeft} गेंदों में ${need} रन की जरूरत है, रिक्वायर्ड रन रेट ${rrr}।`
+        ? `जीत के लिए ${batTeam.name} को ${numberToHindiWords(ballsLeft)} गेंदों में ${numberToHindiWords(need)} रनों की जरूरत है, जरूरी रन गति ${decimalToHindiWords(rrr)}।`
         : need !== null && need <= 0
-        ? `${batTeam.name} ने यह शानदार मुकाबला जीत लिया है! खिलाड़ियों और फैंस में जश्न का माहौल है।`
-        : `इसी रन रेट से अनुमानित स्कोर लगभग ${proj} रनों के आसपास पहुंच सकता है।`,
-      `विन प्रोबेबिलिटी के हिसाब से ${batTeam.shortCode} ${winProb.batPct} प्रतिशत और ${bowlTeam.shortCode} ${winProb.bowlPct} प्रतिशत पर है।`,
+        ? `${batTeam.name} ने यह शानदार मुकाबला जीत लिया है! खिलाड़ियों और प्रशंसकों में जश्न का माहौल है।`
+        : `इसी रन गति से अनुमानित स्कोर लगभग ${numberToHindiWords(proj)} रनों के आसपास पहुंच सकता है।`,
+      `जीत की संभावना के हिसाब से ${batTeam.name} ${numberToHindiWords(winProb.batPct)} प्रतिशत और ${bowlTeam.name} ${numberToHindiWords(winProb.bowlPct)} प्रतिशत पर है।`,
       isOverEnd
         ? `यह ओवर पूरा हो चुका है! अब नए गेंदबाज को गेंद थमाई जाएगी और अगली रणनीति बनेगी।`
-        : `अब ओवर नंबर ${overNum} की अगली गेंद का इंतजार है, देखते हैं इस बार क्या होता है!`,
+        : `अब ओवर संख्या ${numberToHindiWords(overNum)} की अगली गेंद का इंतजार है, देखते हैं इस बार क्या होता है!`,
       `${state.venue} में शानदार माहौल बना हुआ है, दर्शक हर गेंद पर जबरदस्त समर्थन कर रहे हैं।`,
       `कमेंट में बताएं दोस्तों, आज कौन सी टीम बाजी मारेगी? लाइक और सब्सक्राइब करना न भूलें!`,
-      `कप्तान लगातार फील्ड सेटिंग में बदलाव कर रहे हैं, अब देखना होगा कि बल्लेबाज क्या जवाब देते हैं।`,
+      `कप्तान लगातार क्षेत्ररक्षण में बदलाव कर रहे हैं, अब देखना होगा कि बल्लेबाज क्या जवाब देते हैं।`,
       `अगली गेंद बहुत निर्णायक हो सकती है, बल्लेबाज क्रीज में पूरी तरह तैयार खड़े हैं।`,
     ];
 

@@ -269,7 +269,7 @@ export const DEFAULT_MATCH_STATE: MatchState = {
     ambienceVolume: 0.35,
     commentaryEnabled: true,
     commentaryContinuous: true,
-    commentaryLang: 'hinglish',
+    commentaryLang: 'hindi',
     commentaryRate: 1.05,
     commentaryPitch: 1.0,
     commentaryVoiceURI: '',

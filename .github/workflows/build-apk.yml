@@ -1,0 +1,111 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build CreaseLive Studio APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install web dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build production web app
+        run: npm run build
+
+      - name: Install Capacitor Android tooling
+        run: npm install --no-save --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+
+      - name: Generate Android project
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Configure Android permissions for camera, mic & TTS voice commentary
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          node -e '
+            const fs = require("fs");
+            const p = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(p, "utf8");
+            const perms = [
+              "android.permission.INTERNET",
+              "android.permission.CAMERA",
+              "android.permission.RECORD_AUDIO",
+              "android.permission.MODIFY_AUDIO_SETTINGS"
+            ];
+            let inject = "";
+            for (const perm of perms) {
+              if (!xml.includes(perm)) {
+                inject += `    <uses-permission android:name="${perm}" />\n`;
+              }
+            }
+            if (!xml.includes("android.intent.action.TTS_SERVICE")) {
+              inject += `    <queries>\n        <intent>\n            <action android:name="android.intent.action.TTS_SERVICE" />\n        </intent>\n    </queries>\n`;
+            }
+            if (inject) {
+              xml = xml.replace("<application", inject + "\n    <application");
+              fs.writeFileSync(p, xml, "utf8");
+            }
+          '
+          echo "Updated $MANIFEST"
+
+      - name: Set Android app icon from Breaking 24 Sports logo
+        run: |
+          LOGO="public/assets/aistudio/Breaking24Sports_logo_9175c00e.png"
+          if [ -f "$LOGO" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick || true
+            if command -v convert >/dev/null 2>&1; then
+              for entry in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
+                DENSITY="${entry%%:*}"
+                SIZE="${entry##*:}"
+                DIR="android/app/src/main/res/mipmap-${DENSITY}"
+                mkdir -p "$DIR"
+                convert "$LOGO" -resize "${SIZE}x${SIZE}^" -gravity center -extent "${SIZE}x${SIZE}" "$DIR/ic_launcher.png" || true
+                convert "$LOGO" -resize "${SIZE}x${SIZE}^" -gravity center -extent "${SIZE}x${SIZE}" "$DIR/ic_launcher_round.png" || true
+                convert "$LOGO" -resize "${SIZE}x${SIZE}^" -gravity center -extent "${SIZE}x${SIZE}" "$DIR/ic_launcher_foreground.png" || true
+              done
+            fi
+          fi
+
+      - name: Build Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload downloadable APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CreaseLive-Studio-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30

@@ -364,7 +364,7 @@ export function validateAndSanitizeMatchState(
         commentaryLang:
           typeof g.commentaryLang === 'string' && validLangs.has(g.commentaryLang)
             ? g.commentaryLang
-            : 'hinglish',
+            : 'hindi',
         commentaryRate: clampNumber(g.commentaryRate, 0.7, 1.5, 1.08),
         commentaryPitch: clampNumber(g.commentaryPitch, 0.7, 1.4, 1.02),
         commentaryVoiceURI: sanitizeText(g.commentaryVoiceURI, 120),
