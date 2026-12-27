@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -135,3 +135,19 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish direct 1-tap APK download in GitHub Releases
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk CreaseLive-Studio.apk
+          TAG="latest-apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" CreaseLive-Studio.apk --clobber
+          else
+            gh release create "$TAG" CreaseLive-Studio.apk \
+              --title "CreaseLive Studio Latest APK" \
+              --notes "Direct 1-tap Android APK download (with native Hindi/Hinglish voice commentary)." \
+              --latest
+          fi

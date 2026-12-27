@@ -2,19 +2,15 @@ import { useEffect, useState } from 'react';
 import { Mic2, Play, Radio, Square, Volume2, VolumeX } from 'lucide-react';
 import type { CommentaryLang, GraphicsSettings } from '../types/cricket';
 import {
-  getAndroidTtsStatus,
+  checkNativeHindiSupport,
   getQuickCommentaryLines,
-  installAndroidHindiVoiceData,
-  isAndroidNativeTtsAvailable,
   isBrowserSpeechSupported,
   isNativeTtsAvailable,
   isSpeechSupported,
-  listAndroidNativeVoices,
+  listNativeTtsVoices,
   listSpeechVoices,
-  openAndroidTtsSettings,
+  openNativeTtsInstall,
   stopCommentarySpeech,
-  subscribeAndroidTtsReady,
-  type AndroidTtsStatus,
   type NativeVoiceItem,
   type SpeechStatus,
 } from '../utils/commentary';
@@ -48,42 +44,33 @@ export function CommentaryPanel({
   const [customLine, setCustomLine] = useState('');
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [nativeVoices, setNativeVoices] = useState<NativeVoiceItem[]>([]);
-  const [nativeStatus, setNativeStatus] = useState<AndroidTtsStatus | null>(null);
-  const [hasAndroidBridge, setHasAndroidBridge] = useState<boolean>(() =>
-    isAndroidNativeTtsAvailable()
-  );
-  const supported = isSpeechSupported() || hasAndroidBridge;
-  const isNative = isNativeTtsAvailable() || hasAndroidBridge;
+  const [nativeHasHindi, setNativeHasHindi] = useState<boolean | null>(null);
+  const isNative = isNativeTtsAvailable();
   const browserSpeech = isBrowserSpeechSupported();
+  const supported = isSpeechSupported();
 
   useEffect(() => {
-    const syncNative = () => {
-      const present = isAndroidNativeTtsAvailable();
-      setHasAndroidBridge(present);
-      if (present) {
-        setNativeStatus(getAndroidTtsStatus());
-        setNativeVoices(listAndroidNativeVoices());
-      }
+    if (!isNative) return;
+    let active = true;
+    const loadNative = async () => {
+      const [list, hiOk] = await Promise.all([
+        listNativeTtsVoices(),
+        checkNativeHindiSupport(false),
+      ]);
+      if (!active) return;
+      setNativeVoices(list);
+      setNativeHasHindi(hiOk);
     };
-    syncNative();
-    const unsub = subscribeAndroidTtsReady((status) => {
-      setHasAndroidBridge(true);
-      setNativeStatus(status);
-      setNativeVoices(listAndroidNativeVoices());
-    });
-    const t1 = setTimeout(syncNative, 400);
-    const t2 = setTimeout(syncNative, 1400);
-    const t3 = setTimeout(syncNative, 3000);
+    void loadNative();
+    const t = setTimeout(() => void loadNative(), 1200);
     return () => {
-      unsub();
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
+      active = false;
+      clearTimeout(t);
     };
-  }, []);
+  }, [isNative]);
 
   useEffect(() => {
-    if (!browserSpeech || hasAndroidBridge) return;
+    if (!browserSpeech || isNative) return;
     const load = () => setVoices(listSpeechVoices());
     load();
     const t1 = setTimeout(load, 250);
@@ -94,7 +81,7 @@ export function CommentaryPanel({
       clearTimeout(t2);
       window.speechSynthesis?.removeEventListener?.('voiceschanged', load);
     };
-  }, [browserSpeech, hasAndroidBridge]);
+  }, [browserSpeech, isNative]);
 
   const quickLines = getQuickCommentaryLines(graphics.commentaryLang);
 
@@ -116,16 +103,10 @@ export function CommentaryPanel({
               Live Voice Commentary (Unlimited · No API Limit)
             </h3>
             <p className="text-[11px] text-slate-400">
-              {hasAndroidBridge
-                ? nativeStatus?.ready
-                  ? nativeStatus.volume === 0
-                    ? 'Media Volume 0 hai — Volume UP dabayein!'
-                    : nativeStatus.hasHindi
-                    ? `Android Hindi Voice Ready · ${nativeVoices.length} voices · Media Vol ${nativeStatus.volume}/${nativeStatus.maxVolume}`
-                    : 'English voice ready (Hinglish fallback ON) — Hindi pack download karein!'
-                  : 'Android voice engine ready ho raha hai...'
-                : isNative
-                ? 'Native Android Voice Ready · Non-Stop mode bolta rahega (100% Free & Offline)!'
+              {isNative
+                ? nativeHasHindi === false
+                  ? 'Native Android Voice Ready (Hinglish fallback ON — Hindi pack install karein)'
+                  : `Native Android Voice Ready${nativeVoices.length > 0 ? ` · ${nativeVoices.length} voices` : ''} · 100% Free & Offline!`
                 : voices.length > 0
                 ? `${voices.length} device voices ready · Non-Stop mode bolta rahega jab tak agli ball na aaye!`
                 : 'Uses built-in browser voice — tap Test Voice to unlock audio.'}
@@ -196,36 +177,25 @@ export function CommentaryPanel({
         </div>
       )}
 
-      {/* Native APK voice diagnostics & 1-tap phone TTS controls */}
-      {hasAndroidBridge && (
+      {/* Native APK voice controls */}
+      {isNative && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-900/90 border border-slate-700/80 text-[11px]">
           <span className="text-slate-200 font-medium">
-            {nativeStatus?.volume === 0
-              ? 'Volume band hai! Phone ka Media Volume badhayein.'
-              : nativeStatus?.ready && !nativeStatus.hasHindi
+            {nativeHasHindi === false
               ? 'Hindi voice data nahi mila — abhi Hinglish fallback chal raha hai.'
-              : 'Awaz nahi aa rahi? Google Speech & Hindi voice check karein.'}
+              : 'Pure Hindi voice ke liye Google Speech / Hindi data check karein.'}
           </span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={installAndroidHindiVoiceData}
-              className="px-2.5 py-1 rounded-md bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold whitespace-nowrap"
-            >
-              Download Hindi Voice
-            </button>
-            <button
-              type="button"
-              onClick={openAndroidTtsSettings}
-              className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 font-semibold whitespace-nowrap"
-            >
-              Voice Settings
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => void openNativeTtsInstall()}
+            className="px-2.5 py-1 rounded-md bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold whitespace-nowrap"
+          >
+            Install Hindi Voice
+          </button>
         </div>
       )}
 
-      {!supported && (
+      {!supported && !isNative && (
         <div className="p-2.5 rounded-lg bg-amber-500/15 border border-amber-400/40 text-xs text-amber-200">
           This browser does not support voice speech. Open in Chrome or Edge for free live audio commentary. On-screen live subtitles still appear during scoring.
         </div>
@@ -267,9 +237,9 @@ export function CommentaryPanel({
             className="w-full px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
           >
             <option value="">Auto Best Voice</option>
-            {hasAndroidBridge
-              ? nativeVoices.map((v, idx) => (
-                  <option key={`${v.name}__${v.lang}__${idx}`} value={v.name}>
+            {isNative
+              ? nativeVoices.map((v) => (
+                  <option key={`${v.index}__${v.name}__${v.lang}`} value={String(v.index)}>
                     {v.lang.toLowerCase().startsWith('hi') ? 'HI · ' : ''}
                     {v.name} ({v.lang}){v.localService ? '' : ' [Online]'}
                   </option>
